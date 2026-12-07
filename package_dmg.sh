@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="NotchIsland"
-VERSION="1.2.0"
+VERSION="1.2.1"
 APP_BUNDLE="${PROJECT_DIR}/${APP_NAME}.app"
 ICON_ICNS="${PROJECT_DIR}/Assets/AppIcon.icns"
 GUIDE_SCRIPT="${PROJECT_DIR}/scripts/generate_install_guide.swift"

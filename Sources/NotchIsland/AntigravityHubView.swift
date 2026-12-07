@@ -377,6 +377,16 @@ struct AntigravityHubView: View {
 
                             Spacer()
 
+                            if session.status == .running || session.status == .needsApproval {
+                                Button(action: { monitor.dismissActiveSessionState(session.id) }) {
+                                    Image(systemName: "stop.circle")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.white.opacity(0.45))
+                                }
+                                .buttonStyle(.plain)
+                                .help("手动结束当前进行中状态（如已撤回对话）")
+                            }
+
                             Text(session.relativeUpdatedText)
                                 .font(.system(size: 9.5, design: .rounded))
                                 .foregroundStyle(.white.opacity(0.42))

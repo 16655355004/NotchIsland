@@ -50,13 +50,23 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
     let startedAt: TimeInterval
 
     var resolvedTranscriptURL: URL? {
-        if let raw = transcriptPath, !raw.isEmpty, FileManager.default.fileExists(atPath: raw) {
-            return URL(fileURLWithPath: raw)
+        let fm = FileManager.default
+        if let raw = transcriptPath, !raw.isEmpty {
+            let rawURL = URL(fileURLWithPath: raw)
+            if rawURL.lastPathComponent == "transcript_full.jsonl" {
+                let compactURL = rawURL.deletingLastPathComponent().appendingPathComponent("transcript.jsonl")
+                if fm.fileExists(atPath: compactURL.path) {
+                    return compactURL
+                }
+            }
+            if fm.fileExists(atPath: raw) {
+                return rawURL
+            }
         }
         guard !id.isEmpty, id != "default" else { return nil }
-        let standardPath = FileManager.default.homeDirectoryForCurrentUser
+        let standardPath = fm.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/antigravity/brain/\(id)/.system_generated/logs/transcript.jsonl")
-        if FileManager.default.fileExists(atPath: standardPath.path) {
+        if fm.fileExists(atPath: standardPath.path) {
             return standardPath
         }
         return nil
@@ -84,6 +94,24 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
         return model
             .replacingOccurrences(of: "gemini-", with: "G")
             .replacingOccurrences(of: "-", with: " ")
+    }
+
+    func withStatus(_ newStatus: AgySessionState, focus newFocus: String? = nil) -> AgySessionStatus {
+        AgySessionStatus(
+            id: id,
+            workspace: workspace,
+            model: model,
+            title: title,
+            status: newStatus,
+            focus: newFocus ?? focus,
+            lastTool: lastTool,
+            lastError: lastError,
+            transcriptPath: transcriptPath,
+            steps: newStatus == .canceled ? [] : steps,
+            invocationCount: invocationCount,
+            updatedAt: updatedAt,
+            startedAt: startedAt
+        )
     }
 }
 
@@ -197,6 +225,9 @@ final class AntigravityMonitor: ObservableObject {
     private var dirFD: Int32 = -1
     private var copiedClearTask: Task<Void, Never>?
     private var hookMsgClearTask: Task<Void, Never>?
+    private var runningTranscriptPeakSize: [String: UInt64] = [:]
+    private var locallyReconciled: [String: (updatedAt: TimeInterval, status: AgySessionState, focus: String)] = [:]
+    private var isReconcilingLiveness = false
 
     init() {
         if UserDefaults.standard.object(forKey: soundKey) == nil {
@@ -305,6 +336,14 @@ final class AntigravityMonitor: ObservableObject {
         NSSound(named: kind.soundName)?.play()
     }
 
+    func dismissActiveSessionState(_ id: String) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let current = sessions[idx]
+        locallyReconciled[id] = (updatedAt: current.updatedAt, status: .canceled, focus: "任务已撤回")
+        runningTranscriptPeakSize.removeValue(forKey: id)
+        sessions[idx] = current.withStatus(.canceled, focus: "任务已撤回")
+    }
+
     func focusAntigravityApp() {
         let candidates = ["Antigravity", "Google Antigravity"]
         for app in NSWorkspace.shared.runningApplications {
@@ -371,14 +410,155 @@ final class AntigravityMonitor: ObservableObject {
             dirSource = source
         }
 
-        // Fallback safety poll at 2.5s (primary updates arrive immediately via DispatchSource)
-        let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+        // Active liveness + fallback safety poll at 1.5s
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.reloadIfNeeded(suppressAlerts: false)
+                guard let self else { return }
+                self.reloadIfNeeded(suppressAlerts: false)
+                self.reconcileActiveSessionsIfNeeded()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+    }
+
+    /// Detects Antigravity "Confirm Undo" / prompt retractions (which roll back `transcript.jsonl`
+    /// without firing a `Stop` hook) and guards against stale running states so the notch never spins forever.
+    private func reconcileActiveSessionsIfNeeded() {
+        let activeSessions = sessions.filter { $0.status == .running }
+        guard !activeSessions.isEmpty, !isReconcilingLiveness else { return }
+
+        isReconcilingLiveness = true
+        let peaksSnapshot = runningTranscriptPeakSize
+        let checkItems: [(id: String, updatedAt: TimeInterval, transcriptURL: URL?)] = activeSessions.map {
+            ($0.id, $0.updatedAt, $0.resolvedTranscriptURL)
+        }
+
+        Task.detached(priority: .utility) {
+            let now = Date().timeIntervalSince1970
+            var newPeaks: [String: UInt64] = [:]
+            var transitions: [(id: String, updatedAt: TimeInterval, status: AgySessionState, focus: String)] = []
+
+            for item in checkItems {
+                let elapsedSinceHook = now - item.updatedAt
+
+                if let url = item.transcriptURL,
+                   let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
+                    let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                    let modDate = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? item.updatedAt
+                    let prevPeak = peaksSnapshot[item.id] ?? 0
+
+                    // Signal 1: Transcript file shrank -> unmistakable Undo / Rollback
+                    if prevPeak > 0 && fileSize < prevPeak {
+                        transitions.append((item.id, item.updatedAt, .canceled, "任务已撤回"))
+                        continue
+                    }
+
+                    newPeaks[item.id] = max(prevPeak, fileSize)
+
+                    // Signal 2: Empty transcript after grace period -> first message undone
+                    if fileSize == 0 && elapsedSinceHook >= 3.0 {
+                        transitions.append((item.id, item.updatedAt, .canceled, "任务已撤回"))
+                        continue
+                    }
+
+                    // Signal 3: Inspect last entry of transcript after 2.5s grace period
+                    if elapsedSinceHook >= 2.5, let tail = Self.inspectTranscriptLastEntry(url: url) {
+                        if tail.isCompletedFinalReply {
+                            let isRolledBackToOlderTurn = tail.createdAt.map { $0 < item.updatedAt - 1.0 } ?? false
+                            let transcriptSettled = (now - modDate) >= 4.0
+                            if isRolledBackToOlderTurn {
+                                transitions.append((item.id, item.updatedAt, .canceled, "任务已撤回"))
+                                continue
+                            } else if transcriptSettled {
+                                transitions.append((item.id, item.updatedAt, .completed, "任务已完成"))
+                                continue
+                            }
+                        }
+                    }
+
+                    // Signal 4: Watchdog expiry if both hook & transcript are silent > 95s
+                    let lastActivity = max(item.updatedAt, modDate)
+                    if (now - lastActivity) > 95.0 {
+                        transitions.append((item.id, item.updatedAt, .idle, "空闲"))
+                        continue
+                    }
+                } else {
+                    // No transcript file found yet: expire if silent > 95s
+                    if elapsedSinceHook > 95.0 {
+                        transitions.append((item.id, item.updatedAt, .idle, "空闲"))
+                        continue
+                    }
+                }
+            }
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isReconcilingLiveness = false
+
+                for (id, peak) in newPeaks {
+                    let currentPeak = self.runningTranscriptPeakSize[id] ?? 0
+                    if peak > currentPeak {
+                        self.runningTranscriptPeakSize[id] = peak
+                    }
+                }
+
+                guard !transitions.isEmpty else { return }
+                var updatedSessions = self.sessions
+                var changed = false
+
+                for tr in transitions {
+                    if let idx = updatedSessions.firstIndex(where: { $0.id == tr.id && $0.updatedAt == tr.updatedAt && $0.status == .running }) {
+                        self.locallyReconciled[tr.id] = (updatedAt: tr.updatedAt, status: tr.status, focus: tr.focus)
+                        self.runningTranscriptPeakSize.removeValue(forKey: tr.id)
+                        updatedSessions[idx] = updatedSessions[idx].withStatus(tr.status, focus: tr.focus)
+                        changed = true
+                    }
+                }
+
+                if changed {
+                    self.sessions = updatedSessions
+                }
+            }
+        }
+    }
+
+    private struct TranscriptTailCheck {
+        let isCompletedFinalReply: Bool
+        let createdAt: TimeInterval?
+    }
+
+    nonisolated private static func inspectTranscriptLastEntry(url: URL) -> TranscriptTailCheck? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        guard fileSize > 0 else { return nil }
+
+        let readSize: UInt64 = min(fileSize, 32 * 1024)
+        try? handle.seek(toOffset: fileSize - readSize)
+        let data = handle.readDataToEndOfFile()
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        guard let lastLine = lines.last,
+              let lineData = lastLine.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+              let type = obj["type"] as? String else {
+            return nil
+        }
+
+        let createdAt = (obj["created_at"] as? String).flatMap { ClockFormatterCache.shared.parseDate($0)?.timeIntervalSince1970 }
+
+        guard type == "PLANNER_RESPONSE" else {
+            return TranscriptTailCheck(isCompletedFinalReply: false, createdAt: createdAt)
+        }
+
+        let status = (obj["status"] as? String) ?? ""
+        let toolCalls = obj["tool_calls"] as? [[String: Any]] ?? []
+        let content = ((obj["content"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFinal = (status == "DONE" || status.isEmpty) && toolCalls.isEmpty && !content.isEmpty
+        return TranscriptTailCheck(isCompletedFinalReply: isFinal, createdAt: createdAt)
     }
 
     // MARK: - One-Click Official Antigravity Hook Installer & Health Check
@@ -429,33 +609,45 @@ final class AntigravityMonitor: ObservableObject {
                 root = existingObj
             }
 
-            var hooksDict = (root["hooks"] as? [String: Any]) ?? [:]
-            let events = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "PostInvocation", "Stop"]
             let scriptPath = installedScriptURL.path
+            let pythonCmd = "/usr/bin/python3"
 
-            for eventName in events {
-                let command = "python3 \"\(scriptPath)\" \(eventName)"
-                var eventEntries = (hooksDict[eventName] as? [[String: Any]]) ?? []
-
-                // Remove older NotchIsland hook entries to avoid duplicates while preserving all user hooks
-                eventEntries.removeAll { entry in
-                    guard let innerHooks = entry["hooks"] as? [[String: Any]] else { return false }
-                    return innerHooks.contains { ($0["command"] as? String)?.contains("agy_status_hook.py") == true }
-                }
-
-                let newEntry: [String: Any] = [
-                    "hooks": [
-                        [
-                            "type": "command",
-                            "command": command
+            // Write using Antigravity's native top-level named group schema, preserving all other user hook groups
+            let makeDirectEntry: (String) -> [[String: Any]] = { event in
+                [
+                    [
+                        "type": "command",
+                        "command": "\(pythonCmd) '\(scriptPath)' '\(event)'",
+                        "timeout": 5
+                    ]
+                ]
+            }
+            let makeMatcherEntry: (String) -> [[String: Any]] = { event in
+                [
+                    [
+                        "matcher": "*",
+                        "hooks": [
+                            [
+                                "type": "command",
+                                "command": "\(pythonCmd) '\(scriptPath)' '\(event)'",
+                                "timeout": 5
+                            ]
                         ]
                     ]
                 ]
-                eventEntries.append(newEntry)
-                hooksDict[eventName] = eventEntries
             }
 
-            root["hooks"] = hooksDict
+            let groupConfig: [String: Any] = [
+                "enabled": true,
+                "SessionStart": makeDirectEntry("SessionStart"),
+                "PreInvocation": makeDirectEntry("PreInvocation"),
+                "PreToolUse": makeMatcherEntry("PreToolUse"),
+                "PostToolUse": makeMatcherEntry("PostToolUse"),
+                "PostInvocation": makeDirectEntry("PostInvocation"),
+                "Stop": makeDirectEntry("Stop")
+            ]
+
+            root["notch-island-status"] = groupConfig
             let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
             try encoded.write(to: hooksURL, options: .atomic)
 
@@ -493,6 +685,21 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         let sortedSessions = (parsed.sessions?.values.map { $0 } ?? [])
+            .map { session -> AgySessionStatus in
+                if let override = locallyReconciled[session.id] {
+                    if session.updatedAt <= override.updatedAt + 0.001 {
+                        return session.withStatus(override.status, focus: override.focus)
+                    } else {
+                        // A genuinely newer hook event arrived -> clear local override and reset peak tracker
+                        locallyReconciled.removeValue(forKey: session.id)
+                        runningTranscriptPeakSize.removeValue(forKey: session.id)
+                    }
+                }
+                if session.status != .running {
+                    runningTranscriptPeakSize.removeValue(forKey: session.id)
+                }
+                return session
+            }
             .sorted { $0.updatedAt > $1.updatedAt }
         self.sessions = sortedSessions
 
@@ -734,6 +941,12 @@ private final class ClockFormatterCache: @unchecked Sendable {
         let out = DateFormatter()
         out.dateFormat = "HH:mm"
         self.clockFormatter = out
+    }
+
+    func parseDate(_ iso: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return isoFractional.date(from: iso) ?? isoStandard.date(from: iso)
     }
 
     func formatClock(_ iso: String) -> String {
