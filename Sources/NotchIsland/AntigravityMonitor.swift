@@ -1,0 +1,608 @@
+import AppKit
+import Foundation
+import Combine
+
+enum AgySessionState: String, Codable, Equatable {
+    case running
+    case needsApproval = "needs_approval"
+    case completed
+    case error
+    case warning
+    case canceled
+    case idle
+
+    var displayLabel: String {
+        switch self {
+        case .running: return "进行中"
+        case .needsApproval: return "等你确认"
+        case .completed: return "已完成"
+        case .error: return "执行失败"
+        case .warning: return "已暂停"
+        case .canceled: return "已取消"
+        case .idle: return "空闲"
+        }
+    }
+}
+
+struct AgyStepItem: Codable, Equatable, Identifiable {
+    let title: String
+    let status: String
+
+    var id: String { "\(title)-\(status)" }
+    var isDone: Bool { status == "done" }
+    var isInProgress: Bool { status == "in_progress" }
+    var isFailed: Bool { status == "failed" }
+}
+
+struct AgySessionStatus: Codable, Equatable, Identifiable {
+    let id: String
+    let workspace: String
+    let model: String
+    let title: String
+    let status: AgySessionState
+    let focus: String
+    let lastTool: String
+    let lastError: String
+    let transcriptPath: String?
+    let steps: [AgyStepItem]
+    let invocationCount: Int
+    let updatedAt: TimeInterval
+    let startedAt: TimeInterval
+
+    var resolvedTranscriptURL: URL? {
+        if let raw = transcriptPath, !raw.isEmpty, FileManager.default.fileExists(atPath: raw) {
+            return URL(fileURLWithPath: raw)
+        }
+        guard !id.isEmpty, id != "default" else { return nil }
+        let standardPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/brain/\(id)/.system_generated/logs/transcript.jsonl")
+        if FileManager.default.fileExists(atPath: standardPath.path) {
+            return standardPath
+        }
+        return nil
+    }
+
+    var doneStepCount: Int {
+        steps.filter(\.isDone).count
+    }
+
+    var progressRatio: Double {
+        guard !steps.isEmpty else { return status == .completed ? 1.0 : 0.0 }
+        return Double(doneStepCount) / Double(steps.count)
+    }
+
+    var relativeUpdatedText: String {
+        let elapsed = max(0, Int(Date().timeIntervalSince1970 - updatedAt))
+        if elapsed < 10 { return "刚刚" }
+        if elapsed < 60 { return "\(elapsed)秒前" }
+        if elapsed < 3600 { return "\(elapsed / 60)分钟前" }
+        return "\(elapsed / 3600)小时前"
+    }
+
+    var shortModelName: String {
+        if model.isEmpty { return "" }
+        return model
+            .replacingOccurrences(of: "gemini-", with: "G")
+            .replacingOccurrences(of: "-", with: " ")
+    }
+}
+
+struct AgyTranscriptEntry: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case user
+        case thinking
+        case tools
+        case assistant
+    }
+
+    let id: String
+    let kind: Kind
+    let text: String
+    let detailTags: [String]
+    let timeLabel: String
+}
+
+struct AgyTranscriptSnapshot: Equatable {
+    let sessionID: String
+    let steps: [AgyStepItem]
+    let latestFocus: String
+    let latestThinking: String
+    let latestModel: String
+    let latestTokens: Int
+    let entries: [AgyTranscriptEntry]
+
+    var doneStepCount: Int {
+        steps.filter(\.isDone).count
+    }
+
+    var progressRatio: Double {
+        guard !steps.isEmpty else { return 0 }
+        return Double(doneStepCount) / Double(steps.count)
+    }
+
+    var formattedTokens: String {
+        guard latestTokens > 0 else { return "" }
+        if latestTokens >= 1000 {
+            return String(format: "%.1fk tok", Double(latestTokens) / 1000.0)
+        }
+        return "\(latestTokens) tok"
+    }
+}
+
+enum AgyAlertKind: String, Codable, Equatable {
+    case success
+    case approval
+    case error
+
+    var soundName: NSSound.Name {
+        switch self {
+        case .success: return NSSound.Name("Glass")
+        case .approval: return NSSound.Name("Ping")
+        case .error: return NSSound.Name("Basso")
+        }
+    }
+
+    var displayDuration: TimeInterval {
+        switch self {
+        case .success: return 3.8
+        case .approval: return 6.5
+        case .error: return 5.5
+        }
+    }
+}
+
+struct AgyAlertEvent: Codable, Equatable, Identifiable {
+    let id: String
+    let conversationId: String
+    let kind: AgyAlertKind
+    let title: String
+    let subtitle: String
+    let workspace: String
+    let timestamp: TimeInterval
+}
+
+private struct RawAgyStatusFile: Codable {
+    let sessions: [String: AgySessionStatus]?
+    let latestAlert: AgyAlertEvent?
+    let updatedAt: TimeInterval?
+}
+
+@MainActor
+final class AntigravityMonitor: ObservableObject {
+    @Published private(set) var sessions: [AgySessionStatus] = []
+    @Published var selectedSessionID: String?
+    @Published private(set) var activeTranscript: AgyTranscriptSnapshot?
+    @Published private(set) var copiedEntryID: String?
+    @Published var soundEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(soundEnabled, forKey: soundKey)
+        }
+    }
+
+    var onNewAlert: ((AgyAlertEvent) -> Void)?
+
+    private let soundKey = "com.dwh.NotchIsland.alertSoundEnabled"
+    private let stateURL: URL
+    private var lastModifiedDate: Date?
+    private var lastDeliveredAlertID: String?
+    private var pollTimer: Timer?
+    private var transcriptPollTimer: Timer?
+    private var lastTranscriptPath: String?
+    private var lastTranscriptModDate: Date?
+    private var isLiveTranscriptPolling = false
+    private var dirSource: DispatchSourceFileSystemObject?
+    private var dirFD: Int32 = -1
+    private var copiedClearTask: Task<Void, Never>?
+
+    init() {
+        if UserDefaults.standard.object(forKey: soundKey) == nil {
+            self.soundEnabled = true
+        } else {
+            self.soundEnabled = UserDefaults.standard.bool(forKey: soundKey)
+        }
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = appSupport.appendingPathComponent("NotchIsland", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.stateURL = dir.appendingPathComponent("agy_status.json")
+
+        reloadIfNeeded(suppressAlerts: true)
+        startWatching(directoryURL: dir)
+    }
+
+    deinit {
+        dirSource?.cancel()
+    }
+
+    var primarySession: AgySessionStatus? {
+        if let approval = sessions.first(where: { $0.status == .needsApproval }) {
+            return approval
+        }
+        if let running = sessions.first(where: { $0.status == .running }) {
+            return running
+        }
+        return sessions.first
+    }
+
+    var displayedSession: AgySessionStatus? {
+        if let id = selectedSessionID,
+           let match = sessions.first(where: { $0.id == id }) {
+            return match
+        }
+        return primarySession
+    }
+
+    var isActivelyWorking: Bool {
+        let now = Date().timeIntervalSince1970
+        return sessions.contains { session in
+            let fresh = (now - session.updatedAt) <= 180
+            return fresh && (session.status == .running || session.status == .needsApproval)
+        }
+    }
+
+    var overallState: AgySessionState {
+        if sessions.contains(where: { $0.status == .needsApproval }) { return .needsApproval }
+        if sessions.contains(where: { $0.status == .running }) { return .running }
+        if let first = sessions.first { return first.status }
+        return .idle
+    }
+
+    func selectSession(_ id: String) {
+        selectedSessionID = id
+        lastTranscriptModDate = nil
+        refreshSelectedTranscript(force: true)
+    }
+
+    func setLiveTranscriptActive(_ active: Bool) {
+        guard active != isLiveTranscriptPolling else { return }
+        isLiveTranscriptPolling = active
+        transcriptPollTimer?.invalidate()
+        transcriptPollTimer = nil
+
+        if active {
+            refreshSelectedTranscript(force: true)
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshSelectedTranscript(force: false)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            transcriptPollTimer = timer
+        }
+    }
+
+    func copyText(_ text: String, entryID: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+
+        copiedEntryID = entryID
+        copiedClearTask?.cancel()
+        copiedClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            self?.copiedEntryID = nil
+        }
+    }
+
+    func playAlertSound(for kind: AgyAlertKind) {
+        guard soundEnabled else { return }
+        NSSound(named: kind.soundName)?.play()
+    }
+
+    func focusAntigravityApp() {
+        let candidates = ["Antigravity", "Google Antigravity"]
+        for app in NSWorkspace.shared.runningApplications {
+            if let name = app.localizedName,
+               candidates.contains(where: { name.localizedCaseInsensitiveContains($0) }) {
+                app.activate(options: [.activateAllWindows])
+                return
+            }
+        }
+    }
+
+    func refreshSelectedTranscript(force: Bool = false) {
+        guard let session = displayedSession,
+              let url = session.resolvedTranscriptURL else {
+            if activeTranscript != nil {
+                activeTranscript = nil
+            }
+            return
+        }
+
+        let path = url.path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let modDate = attrs[.modificationDate] as? Date else {
+            return
+        }
+
+        if !force,
+           lastTranscriptPath == path,
+           let lastMod = lastTranscriptModDate,
+           modDate <= lastMod {
+            return
+        }
+
+        lastTranscriptPath = path
+        lastTranscriptModDate = modDate
+        let sessionID = session.id
+
+        Task.detached(priority: .utility) {
+            let parsed = Self.parseTranscriptTail(url: url, sessionID: sessionID)
+            await MainActor.run { [weak self] in
+                guard let self, self.displayedSession?.id == sessionID else { return }
+                self.activeTranscript = parsed
+            }
+        }
+    }
+
+    private func startWatching(directoryURL: URL) {
+        dirFD = open(directoryURL.path, O_EVTONLY)
+        if dirFD >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: dirFD,
+                eventMask: [.write, .rename, .extend],
+                queue: DispatchQueue.main
+            )
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.reloadIfNeeded(suppressAlerts: false)
+                }
+            }
+            source.setCancelHandler { [fd = dirFD] in
+                close(fd)
+            }
+            source.resume()
+            dirSource = source
+        }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reloadIfNeeded(suppressAlerts: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func reloadIfNeeded(suppressAlerts: Bool) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: stateURL.path),
+              let modDate = attrs[.modificationDate] as? Date else {
+            return
+        }
+
+        if let lastModifiedDate, modDate <= lastModifiedDate {
+            return
+        }
+        lastModifiedDate = modDate
+
+        guard let data = try? Data(contentsOf: stateURL),
+              let parsed = try? JSONDecoder().decode(RawAgyStatusFile.self, from: data) else {
+            return
+        }
+
+        let sortedSessions = (parsed.sessions?.values.map { $0 } ?? [])
+            .sorted { $0.updatedAt > $1.updatedAt }
+        self.sessions = sortedSessions
+
+        if let selID = selectedSessionID, !sortedSessions.contains(where: { $0.id == selID }) {
+            selectedSessionID = nil
+        }
+
+        if isLiveTranscriptPolling {
+            refreshSelectedTranscript(force: false)
+        }
+
+        if let alert = parsed.latestAlert {
+            if suppressAlerts {
+                lastDeliveredAlertID = alert.id
+            } else if alert.id != lastDeliveredAlertID {
+                lastDeliveredAlertID = alert.id
+                let age = Date().timeIntervalSince1970 - alert.timestamp
+                if age <= 30 {
+                    onNewAlert?(alert)
+                }
+            }
+        }
+    }
+
+    // MARK: - Pure Read-Only Tail Parser for Official `transcript.jsonl`
+    nonisolated private static func parseTranscriptTail(url: URL, sessionID: String) -> AgyTranscriptSnapshot? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+
+        let maxBytes: UInt64 = 384 * 1024
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        var offset: UInt64 = 0
+        if fileSize > maxBytes {
+            offset = fileSize - maxBytes
+            try? handle.seek(toOffset: offset)
+        } else {
+            try? handle.seek(toOffset: 0)
+        }
+
+        let data = handle.readDataToEndOfFile()
+        guard let rawText = String(data: data, encoding: .utf8) else { return nil }
+
+        var lines = rawText.split(separator: "\n", omittingEmptySubsequences: true)
+        if offset > 0 && !lines.isEmpty {
+            // Drop potentially partial first line when seeking mid-file
+            lines.removeFirst()
+        }
+
+        let toolDisplayMap: [String: String] = [
+            "run_command": "运行命令",
+            "read_file": "读取文件",
+            "view_file": "查看文件",
+            "write_file": "创建文件",
+            "write_to_file": "写入文件",
+            "edit_file": "编辑代码",
+            "replace_file_content": "修改代码",
+            "multi_replace_file_content": "批量改代码",
+            "grep_search": "搜索代码",
+            "find_by_name": "查找文件",
+            "search_web": "网页搜索",
+            "invoke_subagent": "调用子任务",
+            "ask_question": "等待用户选择",
+            "ask_permission": "请求权限"
+        ]
+
+        var latestSteps: [AgyStepItem] = []
+        var latestFocus = ""
+        var latestThinking = ""
+        var latestModel = ""
+        var latestTokens = 0
+        var timeline: [AgyTranscriptEntry] = []
+
+        for line in lines {
+            guard let lineData = line.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                  let type = obj["type"] as? String else {
+                continue
+            }
+
+            let stepIndex = (obj["step_index"] as? Int) ?? timeline.count
+            let timeStr = formatIsoClock(obj["created_at"] as? String)
+
+            if type == "USER_INPUT" {
+                let rawContent = (obj["content"] as? String) ?? ""
+                let cleanUser = extractUserRequest(rawContent)
+                if !cleanUser.isEmpty {
+                    timeline.append(AgyTranscriptEntry(
+                        id: "u-\(stepIndex)",
+                        kind: .user,
+                        text: cleanUser,
+                        detailTags: [],
+                        timeLabel: timeStr
+                    ))
+                }
+            } else if type == "PLANNER_RESPONSE" {
+                if let model = obj["model"] as? String, !model.isEmpty {
+                    latestModel = model
+                }
+                let inTok = (obj["input_tokens"] as? Int) ?? 0
+                let outTok = (obj["output_tokens"] as? Int) ?? 0
+                if inTok + outTok > 0 {
+                    latestTokens = inTok + outTok
+                }
+
+                if let thinking = obj["thinking"] as? String {
+                    let cleanThought = thinking.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanThought.isEmpty {
+                        latestThinking = cleanThought
+                    }
+                }
+
+                // Parse tool calls (steps, focus, and meaningful tool pills)
+                if let toolCalls = obj["tool_calls"] as? [[String: Any]] {
+                    var visibleTools: [String] = []
+                    for tc in toolCalls {
+                        let name = (tc["name"] as? String) ?? ""
+                        let args = tc["args"] as? [String: Any] ?? [:]
+
+                        if name == "update_steps" {
+                            if let parsedSteps = parseStepsArg(args["steps"]), !parsedSteps.isEmpty {
+                                latestSteps = parsedSteps
+                            }
+                        } else if name == "update_focus" {
+                            if let focusStr = unquoteJSONString(args["focus"]), !focusStr.isEmpty {
+                                latestFocus = focusStr
+                            }
+                        } else if !name.isEmpty {
+                            let label = toolDisplayMap[name] ?? name
+                            if name == "run_command", let summary = unquoteJSONString(args["toolSummary"]), !summary.isEmpty {
+                                visibleTools.append("\(label): \(summary)")
+                            } else if (name == "edit_file" || name == "write_file" || name == "read_file"),
+                                      let filePath = unquoteJSONString(args["Path"]), !filePath.isEmpty {
+                                visibleTools.append("\(label): \(URL(fileURLWithPath: filePath).lastPathComponent)")
+                            } else {
+                                visibleTools.append(label)
+                            }
+                        }
+                    }
+
+                    if !visibleTools.isEmpty {
+                        timeline.append(AgyTranscriptEntry(
+                            id: "t-\(stepIndex)",
+                            kind: .tools,
+                            text: visibleTools.joined(separator: " · "),
+                            detailTags: Array(visibleTools.prefix(4)),
+                            timeLabel: timeStr
+                        ))
+                    }
+                }
+
+                if let content = obj["content"] as? String {
+                    let cleanReply = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleanReply.isEmpty {
+                        timeline.append(AgyTranscriptEntry(
+                            id: "a-\(stepIndex)",
+                            kind: .assistant,
+                            text: String(cleanReply.prefix(4000)),
+                            detailTags: [],
+                            timeLabel: timeStr
+                        ))
+                    }
+                }
+            }
+        }
+
+        // Keep the latest 14 entries so rendering stays ultra-snappy
+        let recentEntries = Array(timeline.suffix(14))
+
+        return AgyTranscriptSnapshot(
+            sessionID: sessionID,
+            steps: latestSteps,
+            latestFocus: latestFocus,
+            latestThinking: String(latestThinking.prefix(4000)),
+            latestModel: latestModel,
+            latestTokens: latestTokens,
+            entries: recentEntries
+        )
+    }
+
+    nonisolated private static func extractUserRequest(_ raw: String) -> String {
+        if let start = raw.range(of: "<USER_REQUEST>"),
+           let end = raw.range(of: "</USER_REQUEST>", range: start.upperBound..<raw.endIndex) {
+            return raw[start.upperBound..<end.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated private static func unquoteJSONString(_ value: Any?) -> String? {
+        guard let raw = value as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("\""), trimmed.hasSuffix("\""),
+           let data = trimmed.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode(String.self, from: data) {
+            return decoded
+        }
+        return trimmed
+    }
+
+    nonisolated private static func parseStepsArg(_ value: Any?) -> [AgyStepItem]? {
+        if let rawStr = value as? String,
+           let data = rawStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([AgyStepItem].self, from: data) {
+            return decoded
+        }
+        if let arr = value as? [[String: Any]] {
+            return arr.compactMap { dict in
+                guard let title = dict["title"] as? String,
+                      let status = dict["status"] as? String else { return nil }
+                return AgyStepItem(title: title, status: status)
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func formatIsoClock(_ iso: String?) -> String {
+        guard let iso, !iso.isEmpty else { return "" }
+        let formatter = ISO8601DateFormatter()
+        guard let date = formatter.date(from: iso) else { return "" }
+        let out = DateFormatter()
+        out.dateFormat = "HH:mm"
+        return out.string(from: date)
+    }
+}

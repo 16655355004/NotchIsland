@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""
+NotchIsland read-only observer hook for Antigravity.
+
+Contract compliance:
+- Never modifies, blocks, or auto-approves any Antigravity tool call or permission check.
+- Outputs standard pass-through JSON (`{}` / `{"decision":""}` / empty on PreToolUse).
+- Atomically writes high-level session progress and alert events to:
+  ~/Library/Application Support/NotchIsland/agy_status.json
+"""
+
+import json
+import os
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+STATE_DIR = Path.home() / "Library" / "Application Support" / "NotchIsland"
+STATE_FILE = STATE_DIR / "agy_status.json"
+MAX_SESSIONS = 6
+
+APPROVAL_TOOLS = {
+    "ask_question",
+    "ask_permission",
+    "ask_custom_permission",
+}
+
+TOOL_LABELS = {
+    "run_command": "运行终端命令",
+    "read_file": "读取文件",
+    "view_file": "查看文件",
+    "write_file": "创建文件",
+    "write_to_file": "写入文件",
+    "edit_file": "编辑代码",
+    "replace_file_content": "修改代码",
+    "multi_replace_file_content": "批量修改代码",
+    "grep_search": "搜索代码",
+    "find_by_name": "查找文件",
+    "search_web": "网页搜索",
+    "invoke_subagent": "调用子任务",
+    "update_steps": "更新步骤清单",
+    "update_focus": "切换工作焦点",
+    "ask_question": "等待你的选择",
+    "ask_permission": "等待你的授权",
+    "ask_custom_permission": "等待你的授权",
+}
+
+
+def emit_passthrough(event_name: str) -> None:
+    if event_name == "Stop":
+        sys.stdout.write('{"decision":""}\n')
+    elif event_name == "PreToolUse":
+        # Empty stdout leaves Antigravity's own permission decision completely untouched.
+        pass
+    else:
+        sys.stdout.write("{}\n")
+    sys.stdout.flush()
+
+
+def truncate(text: str, limit: int = 96) -> str:
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1] + "…"
+
+
+def load_state() -> dict:
+    try:
+        if STATE_FILE.exists():
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {"sessions": {}, "latestAlert": None, "updatedAt": 0}
+
+
+def save_state(data: dict) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix="agy_status_", suffix=".tmp", dir=str(STATE_DIR))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, STATE_FILE)
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def extract_workspace_name(payload: dict) -> str:
+    paths = payload.get("workspacePaths")
+    if isinstance(paths, list) and paths:
+        first = str(paths[0]).rstrip("/")
+        if first:
+            return os.path.basename(first) or first
+    cwd = str(payload.get("cwd") or "").rstrip("/")
+    if cwd and cwd != "/":
+        return os.path.basename(cwd) or cwd
+    return "Antigravity"
+
+
+def main() -> None:
+    cli_event = sys.argv[1] if len(sys.argv) > 1 else ""
+
+    raw = ""
+    try:
+        raw = sys.stdin.read()
+    except Exception:
+        raw = ""
+
+    payload = {}
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except Exception:
+            payload = {}
+
+    event = str(payload.get("hookEventName") or cli_event or "")
+
+    # Always emit pass-through response cleanly
+    emit_passthrough(event)
+
+    conv_id = str(payload.get("conversationId") or "default")
+    now = time.time()
+
+    state = load_state()
+    sessions = state.get("sessions")
+    if not isinstance(sessions, dict):
+        sessions = {}
+
+    session = sessions.get(conv_id)
+    if not isinstance(session, dict):
+        session = {
+            "id": conv_id,
+            "workspace": extract_workspace_name(payload),
+            "model": str(payload.get("modelName") or ""),
+            "title": "",
+            "status": "running",
+            "focus": "",
+            "lastTool": "",
+            "lastError": "",
+            "transcriptPath": "",
+            "steps": [],
+            "invocationCount": 0,
+            "updatedAt": now,
+            "startedAt": now,
+        }
+
+    workspace = extract_workspace_name(payload)
+    if workspace:
+        session["workspace"] = workspace
+    if payload.get("modelName"):
+        session["model"] = str(payload.get("modelName"))
+    if payload.get("transcriptPath"):
+        session["transcriptPath"] = str(payload.get("transcriptPath"))
+    elif not session.get("transcriptPath") and conv_id and conv_id != "default":
+        fallback_transcript = Path.home() / ".gemini" / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if fallback_transcript.is_file():
+            session["transcriptPath"] = str(fallback_transcript)
+
+    last_user_input = str(payload.get("lastUserInput") or "").strip()
+    if last_user_input:
+        session["title"] = truncate(last_user_input, 64)
+
+    session["updatedAt"] = now
+    alert = None
+
+    if event == "SessionStart":
+        session["status"] = "idle"
+        session["focus"] = "会话已启动"
+        session["lastError"] = ""
+        session["startedAt"] = now
+
+    elif event == "PreInvocation":
+        session["status"] = "running"
+        session["lastError"] = ""
+        inv = payload.get("invocationNum")
+        if isinstance(inv, int):
+            session["invocationCount"] = inv
+        if not session.get("focus") or session.get("status") != "running":
+            session["focus"] = "正在思考与规划…"
+
+    elif event == "PreToolUse":
+        tool_call = payload.get("toolCall") or {}
+        tool_name = str(tool_call.get("name") or "")
+        args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+
+        label = TOOL_LABELS.get(tool_name, tool_name or "执行操作")
+        session["lastTool"] = label
+
+        # Detect explicit user approval / question / plan feedback requests
+        needs_user_choice = False
+        prompt_summary = ""
+
+        if tool_name in APPROVAL_TOOLS:
+            needs_user_choice = True
+            questions = args.get("questions")
+            if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+                prompt_summary = truncate(str(questions[0].get("question") or ""), 84)
+            elif args.get("reason"):
+                prompt_summary = truncate(str(args.get("reason")), 84)
+            else:
+                prompt_summary = "Antigravity 需要你的确认或选择"
+        else:
+            artifact_meta = args.get("ArtifactMetadata")
+            if isinstance(artifact_meta, dict) and artifact_meta.get("RequestFeedback") is True:
+                needs_user_choice = True
+                prompt_summary = truncate(str(artifact_meta.get("Summary") or "已生成方案，等待你确认继续"), 84)
+
+        if needs_user_choice:
+            session["status"] = "needs_approval"
+            session["focus"] = prompt_summary or "等待你的确认或选择"
+            alert = {
+                "id": str(uuid.uuid4()),
+                "conversationId": conv_id,
+                "kind": "approval",
+                "title": "Antigravity 需要你的选择",
+                "subtitle": prompt_summary or session.get("title") or session.get("workspace") or "请回到窗口确认",
+                "workspace": session.get("workspace", ""),
+                "timestamp": now,
+            }
+        else:
+            session["status"] = "running"
+            if tool_name == "update_focus" and args.get("focus"):
+                session["focus"] = truncate(str(args.get("focus")), 80)
+            elif tool_name == "update_steps" and isinstance(args.get("steps"), list):
+                parsed_steps = []
+                for s in args["steps"][:12]:
+                    if isinstance(s, dict):
+                        parsed_steps.append({
+                            "title": truncate(str(s.get("title") or ""), 48),
+                            "status": str(s.get("status") or "pending"),
+                        })
+                if parsed_steps:
+                    session["steps"] = parsed_steps
+                    active_step = next((s["title"] for s in parsed_steps if s["status"] == "in_progress"), "")
+                    if active_step:
+                        session["focus"] = active_step
+            elif tool_name == "run_command":
+                summary = str(args.get("toolSummary") or args.get("CommandLine") or "")
+                session["focus"] = f"运行命令：{truncate(summary, 52)}" if summary else "正在运行终端命令…"
+            elif not session.get("focus"):
+                session["focus"] = f"正在{label}…"
+
+    elif event == "PostToolUse":
+        tool_call = payload.get("toolCall") or {}
+        tool_name = str(tool_call.get("name") or "")
+        args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
+        err = str(payload.get("error") or "").strip()
+
+        label = TOOL_LABELS.get(tool_name, tool_name or "工具执行")
+        session["lastTool"] = label
+
+        if tool_name == "update_focus" and args.get("focus"):
+            session["focus"] = truncate(str(args.get("focus")), 80)
+        elif tool_name == "update_steps" and isinstance(args.get("steps"), list):
+            parsed_steps = []
+            for s in args["steps"][:12]:
+                if isinstance(s, dict):
+                    parsed_steps.append({
+                        "title": truncate(str(s.get("title") or ""), 48),
+                        "status": str(s.get("status") or "pending"),
+                    })
+            if parsed_steps:
+                session["steps"] = parsed_steps
+
+        if err:
+            session["lastError"] = truncate(err, 90)
+            session["status"] = "running"
+        else:
+            session["status"] = "running"
+
+    elif event == "PostInvocation":
+        if session.get("status") == "needs_approval":
+            session["status"] = "running"
+
+    elif event == "Stop":
+        reason = str(payload.get("terminationReason") or "")
+        err = str(payload.get("error") or "").strip()
+        fully_idle = payload.get("fullyIdle")
+
+        if reason == "ERROR" or err:
+            session["status"] = "error"
+            session["lastError"] = truncate(err or "任务执行出错", 90)
+            session["focus"] = session["lastError"]
+            alert = {
+                "id": str(uuid.uuid4()),
+                "conversationId": conv_id,
+                "kind": "error",
+                "title": "Antigravity 任务失败",
+                "subtitle": session["lastError"],
+                "workspace": session.get("workspace", ""),
+                "timestamp": now,
+            }
+        elif reason == "USER_CANCELED":
+            session["status"] = "canceled"
+            session["focus"] = "任务已手动取消"
+        elif reason in ("MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"):
+            session["status"] = "warning"
+            session["focus"] = "已达执行上限，等待你继续"
+            alert = {
+                "id": str(uuid.uuid4()),
+                "conversationId": conv_id,
+                "kind": "approval",
+                "title": "Antigravity 已暂停",
+                "subtitle": session.get("title") or "已达单轮上限，请查看是否继续",
+                "workspace": session.get("workspace", ""),
+                "timestamp": now,
+            }
+        else:
+            session["status"] = "completed"
+            session["lastError"] = ""
+            # Only trigger completion toast when fully idle (or field omitted)
+            if fully_idle is not False:
+                # Reconcile any step left in `in_progress` when the turn finishes normally
+                for s in session.get("steps", []):
+                    if isinstance(s, dict) and s.get("status") == "in_progress":
+                        s["status"] = "done"
+                done_count = sum(1 for s in session.get("steps", []) if s.get("status") == "done")
+                total_count = len(session.get("steps", []))
+                progress_hint = f"已完成 {done_count}/{total_count} 步 · " if total_count > 0 else ""
+                subtitle = progress_hint + (session.get("title") or session.get("workspace") or "任务已完成")
+                session["focus"] = "任务已完成"
+                alert = {
+                    "id": str(uuid.uuid4()),
+                    "conversationId": conv_id,
+                    "kind": "success",
+                    "title": "Antigravity 任务完成",
+                    "subtitle": truncate(subtitle, 84),
+                    "workspace": session.get("workspace", ""),
+                    "timestamp": now,
+                }
+
+    sessions[conv_id] = session
+
+    # Keep only the most recent MAX_SESSIONS entries
+    sorted_items = sorted(
+        sessions.items(),
+        key=lambda kv: float(kv[1].get("updatedAt", 0)) if isinstance(kv[1], dict) else 0,
+        reverse=True,
+    )
+    state["sessions"] = dict(sorted_items[:MAX_SESSIONS])
+    state["updatedAt"] = now
+    if alert is not None:
+        state["latestAlert"] = alert
+
+    save_state(state)
+
+
+if __name__ == "__main__":
+    main()

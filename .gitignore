@@ -1,0 +1,13 @@
+# macOS & Xcode
+.DS_Store
+*.swp
+*~
+
+# SwiftPM build artifacts
+.build/
+.swiftpm/
+Package.resolved
+
+# Packaged app & DMG artifacts (reproducible via ./build_app.sh and ./package_dmg.sh)
+NotchIsland.app/
+*.dmg

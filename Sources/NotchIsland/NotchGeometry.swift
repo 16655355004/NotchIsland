@@ -1,0 +1,115 @@
+import AppKit
+
+struct NotchGeometry: Equatable {
+    let screenFrame: NSRect
+    let notchWidth: CGFloat
+    let notchHeight: CGFloat
+    let hasPhysicalNotch: Bool
+
+    // Full expanded Dynamic Island card dimensions (sleek ~1.5:1 widescreen ratio)
+    let expandedWidth: CGFloat = 588
+    let expandedHeight: CGFloat = 392
+
+    // Compact Live Activity Notch Ears dimensions (flanks physical camera notch while AGY runs)
+    var liveActivityWidth: CGFloat { notchWidth + 96 }
+    var liveActivityHeight: CGFloat { max(notchHeight, 34) }
+
+    // Compact Alert Toast Pill dimensions (pops smoothly out of the notch on AGY events)
+    let toastWidth: CGFloat = 420
+    var toastHeight: CGFloat { max(notchHeight, 34) + 64 }
+
+    // Compact Alcove-style System Event HUD dimensions (Power / Audio / Volume)
+    let systemHUDWidth: CGFloat = 388
+    var systemHUDHeight: CGFloat { max(notchHeight, 34) + 54 }
+
+    // Transparent padding around the expanded card so drop shadows never clip
+    let horizontalShadowPad: CGFloat = 22
+    let bottomShadowPad: CGFloat = 28
+
+    var panelWidth: CGFloat { expandedWidth + horizontalShadowPad * 2 }
+    var panelHeight: CGFloat { expandedHeight + bottomShadowPad }
+
+    var panelFrame: NSRect {
+        // Align top edge +1pt into the top screen edge so Retina rounding never leaves a 1px gap
+        NSRect(
+            x: round(screenFrame.midX - panelWidth / 2),
+            y: screenFrame.maxY - panelHeight + 1,
+            width: panelWidth,
+            height: panelHeight
+        )
+    }
+
+    /// Hover zone at top-center of the screen when completely hidden.
+    /// Extends past `screenFrame.maxY` by +24pt so fast flicks clamped at top bezel always trigger.
+    var collapsedTriggerRect: NSRect {
+        let width = max(notchWidth + 48, 240)
+        let height = max(notchHeight + 6, 40)
+        return NSRect(
+            x: screenFrame.midX - width / 2,
+            y: screenFrame.maxY - height,
+            width: width,
+            height: height + 24
+        )
+    }
+
+    /// Hit zone while showing compact alert toast pill
+    var toastHitRect: NSRect {
+        let margin: CGFloat = 10
+        return NSRect(
+            x: screenFrame.midX - toastWidth / 2 - margin,
+            y: screenFrame.maxY - toastHeight - margin,
+            width: toastWidth + margin * 2,
+            height: toastHeight + margin + 24
+        )
+    }
+
+    /// Hit zone while fully expanded
+    var expandedHitRect: NSRect {
+        let margin: CGFloat = 12
+        return NSRect(
+            x: screenFrame.midX - expandedWidth / 2 - margin,
+            y: screenFrame.maxY - expandedHeight - margin,
+            width: expandedWidth + margin * 2,
+            height: expandedHeight + margin + 24
+        )
+    }
+
+    static func resolve(for preferredScreen: NSScreen? = nil) -> NotchGeometry {
+        let screen = preferredScreen
+            ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+
+        guard let screen else {
+            return NotchGeometry(
+                screenFrame: NSRect(x: 0, y: 0, width: 1512, height: 982),
+                notchWidth: 184,
+                notchHeight: 34,
+                hasPhysicalNotch: false
+            )
+        }
+
+        let safeTop = screen.safeAreaInsets.top
+        let hasNotch = safeTop > 0
+
+        var notchWidth: CGFloat = 184
+        var notchHeight: CGFloat = hasNotch ? safeTop : 34
+
+        if hasNotch,
+           let leftArea = screen.auxiliaryTopLeftArea,
+           let rightArea = screen.auxiliaryTopRightArea {
+            let computedWidth = screen.frame.width - leftArea.width - rightArea.width
+            if computedWidth > 80 && computedWidth < 360 {
+                notchWidth = computedWidth
+            }
+            notchHeight = max(safeTop, min(leftArea.height, 40))
+        }
+
+        return NotchGeometry(
+            screenFrame: screen.frame,
+            notchWidth: round(notchWidth),
+            notchHeight: round(notchHeight),
+            hasPhysicalNotch: hasNotch
+        )
+    }
+}

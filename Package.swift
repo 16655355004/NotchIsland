@@ -1,0 +1,26 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "NotchIsland",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .executable(name: "NotchIsland", targets: ["NotchIsland"])
+    ],
+    targets: [
+        .executableTarget(
+            name: "NotchIsland",
+            path: "Sources/NotchIsland",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("Combine"),
+                .linkedFramework("IOKit"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AudioToolbox")
+            ]
+        )
+    ]
+)
