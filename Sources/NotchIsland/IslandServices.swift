@@ -1,0 +1,34 @@
+import Foundation
+
+/// Centralized dependency container owning all domain monitors and services.
+/// Keeps `AppDelegate`, `NotchPanelController`, and root SwiftUI views cleanly decoupled.
+@MainActor
+final class IslandServices {
+    let metrics = SystemMetricsMonitor()
+    let clipboard = ClipboardMonitor()
+    let fileShelf = FileShelfStore()
+    let notes = NotesStore()
+    let agyMonitor = AntigravityMonitor()
+    let agyChat = AntigravityChatService()
+    let agyQuota = AntigravityQuotaService()
+    let agyEnv = AgyEnvironmentManager()
+    let updater = AppUpdaterService()
+    let portMonitor = PortMonitor()
+    let systemEvents = SystemEventsMonitor()
+    let focusTimer = FocusTimerManager()
+    let hotKeys = HotKeyManager()
+    let launchAtLogin = LaunchAtLoginManager()
+
+    func stopAll() {
+        hotKeys.stop()
+        systemEvents.stop()
+        agyMonitor.stop()
+        agyQuota.stop()
+        agyEnv.cancelCliInstall()
+        updater.stop()
+        clipboard.stopMonitoring()
+        focusTimer.stop()
+        agyChat.stopGeneration()
+        notes.flushSave()
+    }
+}

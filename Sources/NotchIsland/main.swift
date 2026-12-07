@@ -4,21 +4,19 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let instanceGuard = SingleInstanceGuard()
     private var statusItem: NSStatusItem?
-    private let metricsMonitor = SystemMetricsMonitor()
-    private let clipboardMonitor = ClipboardMonitor()
-    private let fileShelfStore = FileShelfStore()
-    private let notesStore = NotesStore()
-    private let agyMonitor = AntigravityMonitor()
-    private let agyChat = AntigravityChatService()
-    private let agyQuota = AntigravityQuotaService()
-    private let agyEnv = AgyEnvironmentManager()
-    private let updater = AppUpdaterService()
-    private let portMonitor = PortMonitor()
-    private let systemEventsMonitor = SystemEventsMonitor()
-    private let focusTimer = FocusTimerManager()
-    private let hotKeyManager = HotKeyManager()
-    private let launchAtLogin = LaunchAtLoginManager()
+    private let services = IslandServices()
     private var notchController: NotchPanelController?
+
+    private var metricsMonitor: SystemMetricsMonitor { services.metrics }
+    private var clipboardMonitor: ClipboardMonitor { services.clipboard }
+    private var agyMonitor: AntigravityMonitor { services.agyMonitor }
+    private var agyQuota: AntigravityQuotaService { services.agyQuota }
+    private var agyEnv: AgyEnvironmentManager { services.agyEnv }
+    private var updater: AppUpdaterService { services.updater }
+    private var systemEventsMonitor: SystemEventsMonitor { services.systemEvents }
+    private var focusTimer: FocusTimerManager { services.focusTimer }
+    private var hotKeyManager: HotKeyManager { services.hotKeys }
+    private var launchAtLogin: LaunchAtLoginManager { services.launchAtLogin }
 
     private var summaryMenuItem: NSMenuItem?
     private var agySummaryMenuItem: NSMenuItem?
@@ -45,20 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         NSApp.setActivationPolicy(.accessory)
 
-        let controller = NotchPanelController(
-            metricsMonitor: metricsMonitor,
-            clipboardMonitor: clipboardMonitor,
-            fileShelfStore: fileShelfStore,
-            notesStore: notesStore,
-            agyMonitor: agyMonitor,
-            agyChat: agyChat,
-            agyQuota: agyQuota,
-            agyEnv: agyEnv,
-            updater: updater,
-            portMonitor: portMonitor,
-            systemEventsMonitor: systemEventsMonitor,
-            focusTimer: focusTimer
-        )
+        let controller = NotchPanelController(services: services)
         controller.onQuitRequested = {
             NSApp.terminate(nil)
         }

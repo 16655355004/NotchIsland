@@ -3,8 +3,8 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="NotchIsland"
-VERSION="1.4.0"
-APP_BUNDLE="${PROJECT_DIR}/${APP_NAME}.app"
+VERSION="1.5.0"
+APP_BUNDLE="${NOTCH_APP_BUNDLE_OVERRIDE:-${PROJECT_DIR}/${APP_NAME}.app}"
 ICON_ICNS="${PROJECT_DIR}/Assets/AppIcon.icns"
 GUIDE_SCRIPT="${PROJECT_DIR}/scripts/generate_install_guide.swift"
 GUIDE_FILENAME="首次打不开请点我（图文指南）.pdf"

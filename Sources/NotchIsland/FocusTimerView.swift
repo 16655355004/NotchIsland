@@ -36,6 +36,8 @@ struct FocusTimerView: View {
                         Text(timer.formattedRemaining)
                             .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(.white)
+                            .contentTransition(.numericText())
+                            .animation(.snappy(duration: 0.2), value: timer.remainingSeconds)
                         Text(timer.isRunning ? "专注中" : (timer.isPaused ? "已暂停" : "就绪"))
                             .font(.system(size: 8.5, weight: .medium))
                             .foregroundStyle(accentColor.opacity(0.9))

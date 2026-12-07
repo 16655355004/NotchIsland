@@ -172,6 +172,7 @@ struct AntigravityHubView: View {
     @State private var draftPrompt: String = ""
     @State private var isThinkingExpanded: Bool = true
     @State private var isConfirmingCliInstall: Bool = false
+    @Namespace private var subModeNamespace
 
     var body: some View {
         VStack(spacing: 8) {
@@ -439,7 +440,9 @@ struct AntigravityHubView: View {
                 ForEach(SubMode.allCases, id: \.self) { mode in
                     let selected = subMode == mode
                     Button(action: {
-                        subMode = mode
+                        withAnimation(IslandMotion.tabSwitch) {
+                            subMode = mode
+                        }
                         if mode != .quickChat {
                             onEditingEnded()
                         }
@@ -458,6 +461,7 @@ struct AntigravityHubView: View {
                                 Text("\(pct)%")
                                     .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(selected ? .white : quotaColor(percent: pct))
+                                    .contentTransition(.numericText())
                                     .padding(.horizontal, 4.5)
                                     .padding(.vertical, 0.5)
                                     .background(
@@ -468,18 +472,16 @@ struct AntigravityHubView: View {
                         .foregroundStyle(selected ? .white : .white.opacity(0.52))
                         .padding(.horizontal, 8.5)
                         .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(
-                                    selected
-                                        ? AnyShapeStyle(LinearGradient(
-                                            colors: [Color(red: 0.45, green: 0.42, blue: 1.0).opacity(0.55), Color(red: 0.24, green: 0.68, blue: 1.0).opacity(0.45)],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        ))
-                                        : AnyShapeStyle(Color.white.opacity(0.05))
-                                )
-                        )
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(IslandTheme.accentGradient)
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.5))
+                                    .matchedGeometryEffect(id: "agySubModePill", in: subModeNamespace)
+                            } else {
+                                Capsule().fill(Color.white.opacity(0.05))
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -664,9 +666,25 @@ struct AntigravityHubView: View {
                                 .help("手动结束当前进行中状态（如已撤回对话）")
                             }
 
-                            Text(session.relativeUpdatedText)
-                                .font(.system(size: 9.5, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.42))
+                            if session.status == .running {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                                    let sec = max(0, Int(ctx.date.timeIntervalSince1970 - session.startedAt))
+                                    if sec < 36000 {
+                                        Text(String(format: "%02d:%02d", sec / 60, sec % 60))
+                                            .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(IslandTheme.blue.opacity(0.85))
+                                            .contentTransition(.numericText())
+                                    } else {
+                                        Text(session.relativeUpdatedText)
+                                            .font(.system(size: 9.5, design: .rounded))
+                                            .foregroundStyle(.white.opacity(0.42))
+                                    }
+                                }
+                            } else {
+                                Text(session.relativeUpdatedText)
+                                    .font(.system(size: 9.5, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.42))
+                            }
                         }
 
                         // Current live focus

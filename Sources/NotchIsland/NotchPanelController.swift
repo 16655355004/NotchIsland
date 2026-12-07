@@ -65,18 +65,20 @@ final class NonActivatingNotchPanel: NSPanel {
 @MainActor
 final class NotchPanelController: NSObject {
     let state: IslandState
-    let metricsMonitor: SystemMetricsMonitor
-    let clipboardMonitor: ClipboardMonitor
-    let fileShelfStore: FileShelfStore
-    let notesStore: NotesStore
-    let agyMonitor: AntigravityMonitor
-    let agyChat: AntigravityChatService
-    let agyQuota: AntigravityQuotaService
-    let agyEnv: AgyEnvironmentManager
-    let updater: AppUpdaterService
-    let portMonitor: PortMonitor
-    let systemEventsMonitor: SystemEventsMonitor
-    let focusTimer: FocusTimerManager
+    let services: IslandServices
+
+    var metricsMonitor: SystemMetricsMonitor { services.metrics }
+    var clipboardMonitor: ClipboardMonitor { services.clipboard }
+    var fileShelfStore: FileShelfStore { services.fileShelf }
+    var notesStore: NotesStore { services.notes }
+    var agyMonitor: AntigravityMonitor { services.agyMonitor }
+    var agyChat: AntigravityChatService { services.agyChat }
+    var agyQuota: AntigravityQuotaService { services.agyQuota }
+    var agyEnv: AgyEnvironmentManager { services.agyEnv }
+    var updater: AppUpdaterService { services.updater }
+    var portMonitor: PortMonitor { services.portMonitor }
+    var systemEventsMonitor: SystemEventsMonitor { services.systemEvents }
+    var focusTimer: FocusTimerManager { services.focusTimer }
 
     var liveNotchAnimationEnabled: Bool {
         didSet {
@@ -111,6 +113,7 @@ final class NotchPanelController: NSObject {
     private var panel: NonActivatingNotchPanel?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
+    private var localKeyMonitor: Any?
     private var openDelayWorkItem: DispatchWorkItem?
     private var closeDelayWorkItem: DispatchWorkItem?
     private var hideShellWorkItem: DispatchWorkItem?
@@ -120,6 +123,7 @@ final class NotchPanelController: NSObject {
     private var previewLiveEndWorkItem: DispatchWorkItem?
     private var expandedPollTimer: Timer?
     private var screenObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
 
     private var isPreviewingLiveActivity = false
@@ -131,20 +135,7 @@ final class NotchPanelController: NSObject {
 
     var onQuitRequested: (() -> Void)?
 
-    init(
-        metricsMonitor: SystemMetricsMonitor,
-        clipboardMonitor: ClipboardMonitor,
-        fileShelfStore: FileShelfStore,
-        notesStore: NotesStore,
-        agyMonitor: AntigravityMonitor,
-        agyChat: AntigravityChatService,
-        agyQuota: AntigravityQuotaService,
-        agyEnv: AgyEnvironmentManager,
-        updater: AppUpdaterService,
-        portMonitor: PortMonitor,
-        systemEventsMonitor: SystemEventsMonitor,
-        focusTimer: FocusTimerManager
-    ) {
+    init(services: IslandServices) {
         if UserDefaults.standard.object(forKey: liveAnimKey) == nil {
             self.liveNotchAnimationEnabled = true
         } else {
@@ -170,18 +161,7 @@ final class NotchPanelController: NSObject {
             self.pauseHoverInFullscreen = UserDefaults.standard.bool(forKey: fullscreenPauseKey)
         }
 
-        self.metricsMonitor = metricsMonitor
-        self.clipboardMonitor = clipboardMonitor
-        self.fileShelfStore = fileShelfStore
-        self.notesStore = notesStore
-        self.agyMonitor = agyMonitor
-        self.agyChat = agyChat
-        self.agyQuota = agyQuota
-        self.agyEnv = agyEnv
-        self.updater = updater
-        self.portMonitor = portMonitor
-        self.systemEventsMonitor = systemEventsMonitor
-        self.focusTimer = focusTimer
+        self.services = services
         self.state = IslandState(geometry: NotchGeometry.resolve(mode: displayPlacementMode))
         super.init()
 
@@ -248,13 +228,14 @@ final class NotchPanelController: NSObject {
     func start() {
         setupPanel()
         setupMouseTracking()
+        setupKeyboardShortcuts()
         setupScreenObserver()
+        setupWorkspaceObservers()
         systemEventsMonitor.start()
         syncLiveActivityState()
     }
 
     func stop() {
-        systemEventsMonitor.stop()
         if let globalMouseMonitor {
             NSEvent.removeMonitor(globalMouseMonitor)
             self.globalMouseMonitor = nil
@@ -263,10 +244,18 @@ final class NotchPanelController: NSObject {
             NSEvent.removeMonitor(localMouseMonitor)
             self.localMouseMonitor = nil
         }
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        for obs in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        workspaceObservers.removeAll()
         expandedPollTimer?.invalidate()
         expandedPollTimer = nil
         openDelayWorkItem?.cancel()
@@ -277,14 +266,7 @@ final class NotchPanelController: NSObject {
         inlineBannerClearWorkItem?.cancel()
         previewLiveEndWorkItem?.cancel()
         cancellables.removeAll()
-        agyMonitor.stop()
-        agyQuota.stop()
-        agyEnv.cancelCliInstall()
-        updater.stop()
-        clipboardMonitor.stopMonitoring()
-        focusTimer.stop()
-        agyChat.stopGeneration()
-        notesStore.flushSave()
+        services.stopAll()
         panel?.orderOut(nil)
     }
 
@@ -692,17 +674,7 @@ final class NotchPanelController: NSObject {
 
         let rootView = NotchIslandView(
             state: state,
-            metrics: metricsMonitor,
-            clipboard: clipboardMonitor,
-            fileShelf: fileShelfStore,
-            notes: notesStore,
-            agyMonitor: agyMonitor,
-            agyChat: agyChat,
-            agyQuota: agyQuota,
-            agyEnv: agyEnv,
-            updater: updater,
-            portMonitor: portMonitor,
-            focusTimer: focusTimer,
+            services: services,
             onSelectTab: { [weak self] tab in self?.selectTab(tab) },
             onTogglePin: { [weak self] in self?.togglePin() },
             onQuit: { [weak self] in self?.onQuitRequested?() },
@@ -747,6 +719,85 @@ final class NotchPanelController: NSObject {
             MainActor.assumeIsolated {
                 self?.repositionForCurrentScreen()
             }
+        }
+    }
+
+    /// Ensures live task status remains visible across every Space, Full-Screen app, App switch, and Sleep/Wake cycle.
+    private func setupWorkspaceObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+
+        let spaceObs = wsCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.state.isShellVisible else { return }
+                self.panel?.orderFrontRegardless()
+            }
+        }
+
+        let appObs = wsCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.state.isShellVisible else { return }
+                self.panel?.orderFrontRegardless()
+            }
+        }
+
+        let wakeObs = wsCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.repositionForCurrentScreen()
+                self.agyEnv.refreshStatus()
+                self.agyQuota.markStale()
+                self.agyMonitor.reconcileActiveSessionsIfNeeded()
+                self.syncLiveActivityState()
+            }
+        }
+
+        workspaceObservers = [spaceObs, appObs, wakeObs]
+    }
+
+    /// Fluid keyboard UX while expanded: Esc collapses cleanly, Cmd+1...Cmd+5 switches tabs.
+    private func setupKeyboardShortcuts() {
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let chars = event.charactersIgnoringModifiers
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard let self, self.state.mode == .expanded else { return false }
+
+                // Esc -> collapse island (unless an NSTextView is actively composing IME)
+                if keyCode == 53 {
+                    if let tv = self.panel?.firstResponder as? NSTextView, tv.hasMarkedText() {
+                        return false
+                    }
+                    self.state.isPinned = false
+                    self.collapse()
+                    return true
+                }
+
+                // Cmd+1..5 -> instant tab switching
+                if flags == .command, let chars {
+                    let allTabs = IslandTab.allCases
+                    if let num = Int(chars), num >= 1, num <= allTabs.count {
+                        withAnimation(IslandMotion.tabSwitch) {
+                            self.selectTab(allTabs[num - 1])
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
+            return consumed ? nil : event
         }
     }
 
@@ -998,12 +1049,16 @@ final class NotchPanelController: NSObject {
         }
 
         expandedPollTimer?.invalidate()
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.state.mode == .expanded else { return }
                 if NSEvent.pressedMouseButtons == 0 && self.isDraggingExternalFiles {
                     self.isDraggingExternalFiles = false
                     self.state.isExternalFileDragTargeted = false
+                }
+                // Skip hover-exit polling when pinned and idle to save unnecessary wakeups
+                if self.state.isPinned && !self.isDraggingExternalFiles {
+                    return
                 }
                 self.handleMouseLocation(NSEvent.mouseLocation)
             }

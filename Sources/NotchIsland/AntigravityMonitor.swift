@@ -424,7 +424,7 @@ final class AntigravityMonitor: ObservableObject {
 
     /// Detects Antigravity "Confirm Undo" / prompt retractions (which roll back `transcript.jsonl`
     /// without firing a `Stop` hook) and guards against stale running states so the notch never spins forever.
-    private func reconcileActiveSessionsIfNeeded() {
+    func reconcileActiveSessionsIfNeeded() {
         let activeSessions = sessions.filter { $0.status == .running }
         guard !activeSessions.isEmpty, !isReconcilingLiveness else { return }
 
