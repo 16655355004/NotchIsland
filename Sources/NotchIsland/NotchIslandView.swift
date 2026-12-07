@@ -112,8 +112,19 @@ struct NotchIslandView: View {
         services.agyMonitor.overallState == .needsApproval
     }
 
+    private var isUsingHaloStyle: Bool {
+        isAgyLiveActive && state.liveAnimationStyle == .notchHalo
+    }
+
     private var currentLiveActivityWidth: CGFloat {
-        isAgyLiveActive ? geo.liveActivityWidth : geo.liveActivityTimerWidth
+        if isUsingHaloStyle {
+            return geo.liveActivityHaloWidth
+        }
+        return isAgyLiveActive ? geo.liveActivityWidth : geo.liveActivityTimerWidth
+    }
+
+    private var currentLiveActivityHeight: CGFloat {
+        isUsingHaloStyle ? geo.liveActivityHaloHeight : geo.liveActivityHeight
     }
 
     private var currentWidth: CGFloat {
@@ -129,7 +140,7 @@ struct NotchIslandView: View {
     private var currentHeight: CGFloat {
         switch state.mode {
         case .collapsed: return geo.notchHeight
-        case .liveActivity: return geo.liveActivityHeight
+        case .liveActivity: return currentLiveActivityHeight
         case .systemHUD: return geo.systemHUDHeight
         case .toast: return geo.toastHeight
         case .expanded: return geo.expandedHeight
@@ -139,7 +150,10 @@ struct NotchIslandView: View {
     private var currentShape: DynamicNotchShape {
         switch state.mode {
         case .collapsed: return DynamicNotchShape(topShoulderRadius: 4, bottomCornerRadius: 8)
-        case .liveActivity: return DynamicNotchShape(topShoulderRadius: 8, bottomCornerRadius: 11)
+        case .liveActivity:
+            return isUsingHaloStyle
+                ? DynamicNotchShape(topShoulderRadius: 7, bottomCornerRadius: 13)
+                : DynamicNotchShape(topShoulderRadius: 8, bottomCornerRadius: 11)
         case .systemHUD: return DynamicNotchShape(topShoulderRadius: 12, bottomCornerRadius: 21)
         case .toast: return DynamicNotchShape(topShoulderRadius: 12, bottomCornerRadius: 22)
         case .expanded: return DynamicNotchShape(topShoulderRadius: 14, bottomCornerRadius: 24)
@@ -149,7 +163,10 @@ struct NotchIslandView: View {
     private var currentBorderShape: DynamicNotchBorderShape {
         switch state.mode {
         case .collapsed: return DynamicNotchBorderShape(topShoulderRadius: 4, bottomCornerRadius: 8)
-        case .liveActivity: return DynamicNotchBorderShape(topShoulderRadius: 8, bottomCornerRadius: 11)
+        case .liveActivity:
+            return isUsingHaloStyle
+                ? DynamicNotchBorderShape(topShoulderRadius: 7, bottomCornerRadius: 13)
+                : DynamicNotchBorderShape(topShoulderRadius: 8, bottomCornerRadius: 11)
         case .systemHUD: return DynamicNotchBorderShape(topShoulderRadius: 12, bottomCornerRadius: 21)
         case .toast: return DynamicNotchBorderShape(topShoulderRadius: 12, bottomCornerRadius: 22)
         case .expanded: return DynamicNotchBorderShape(topShoulderRadius: 14, bottomCornerRadius: 24)
@@ -198,16 +215,18 @@ struct NotchIslandView: View {
                 .overlay(alignment: .top) {
                     if state.isShellVisible {
                         if state.mode == .liveActivity {
-                            GoogleNotchLiveActivityView(
-                                agyMonitor: services.agyMonitor,
-                                agyChat: services.agyChat,
-                                focusTimer: services.focusTimer,
-                                notchWidth: geo.notchWidth,
-                                notchHeight: geo.notchHeight,
-                                isPreviewing: state.isPreviewingAgyLive,
-                                previewStartedAt: state.previewLiveStartedAt
-                            )
-                            .frame(width: currentLiveActivityWidth, height: geo.liveActivityHeight, alignment: .top)
+                            if !isUsingHaloStyle {
+                                GoogleNotchLiveActivityView(
+                                    agyMonitor: services.agyMonitor,
+                                    agyChat: services.agyChat,
+                                    focusTimer: services.focusTimer,
+                                    notchWidth: geo.notchWidth,
+                                    notchHeight: geo.notchHeight,
+                                    isPreviewing: state.isPreviewingAgyLive,
+                                    previewStartedAt: state.previewLiveStartedAt
+                                )
+                                .frame(width: currentLiveActivityWidth, height: geo.liveActivityHeight, alignment: .top)
+                            }
                         } else if state.mode != .expanded, let hud = state.activeSystemHUD {
                             SystemEventHUDView(
                                 event: hud,
@@ -249,10 +268,21 @@ struct NotchIslandView: View {
                     }
                 }
                 .clipShape(currentShape)
-                .overlay(
-                    currentBorderShape
-                        .stroke(shellBorderColor, lineWidth: (state.mode == .toast || (state.mode == .liveActivity && isNeedsApproval)) ? 1.0 : 0.75)
-                )
+                .overlay {
+                    if state.isShellVisible && state.mode == .liveActivity && isUsingHaloStyle {
+                        NotchHaloProgressOverlay(
+                            agyMonitor: services.agyMonitor,
+                            agyChat: services.agyChat,
+                            topShoulderRadius: 7,
+                            bottomCornerRadius: 13,
+                            isPreviewing: state.isPreviewingAgyLive,
+                            previewStartedAt: state.previewLiveStartedAt
+                        )
+                    } else {
+                        currentBorderShape
+                            .stroke(shellBorderColor, lineWidth: (state.mode == .toast || (state.mode == .liveActivity && isNeedsApproval)) ? 1.0 : 0.75)
+                    }
+                }
                 .shadow(
                     color: shellGlowColor,
                     radius: state.mode == .collapsed ? 0 : (state.mode == .liveActivity ? (isNeedsApproval ? 12 : 8) : 18),

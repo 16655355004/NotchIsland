@@ -1,36 +1,395 @@
 import AppKit
 import Combine
+import CryptoKit
 import Foundation
 
-/// Lightweight, isolated streaming translation service backed by the official local `agy` CLI (`--sandbox`).
-/// Kept separate from `AntigravityChatService` so quick word/sentence translations never clutter chat history.
+enum TranslationProvider: String, Codable, CaseIterable {
+    case youdao
+    case agyCli
+
+    var displayName: String {
+        switch self {
+        case .youdao: return "有道智云"
+        case .agyCli: return "官方 agy CLI"
+        }
+    }
+}
+
+struct TranslationConfig: Codable, Equatable {
+    var provider: TranslationProvider = .youdao
+    var youdaoAppKey: String = ""
+    var youdaoAppSecret: String = ""
+}
+
+/// Fast translation service supporting Youdao Cloud Translation API v3 (default) with optional `agy` CLI fallback.
+/// Credentials are persisted locally in `~/Library/Application Support/NotchIsland/translation_config.json` (0600).
 @MainActor
 final class SelectionTranslationService: ObservableObject {
     @Published private(set) var translatedText: String = ""
+    @Published private(set) var phoneticText: String = ""
+    @Published private(set) var dictExplains: [String] = []
     @Published private(set) var isTranslating: Bool = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var needsYoudaoCredentials: Bool = false
     @Published private(set) var directionLabel: String = ""
+    @Published private(set) var config: TranslationConfig
 
+    private var activeTask: Task<Void, Never>?
     private var activeProcess: Process?
     private var currentRequestID: UUID?
+    private var lastRequestedText: String?
+
+    private static var configFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return appSupport
+            .appendingPathComponent("NotchIsland", isDirectory: true)
+            .appendingPathComponent("translation_config.json", isDirectory: false)
+    }
+
+    var provider: TranslationProvider {
+        config.provider
+    }
+
+    var hasYoudaoCredentials: Bool {
+        !config.youdaoAppKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !config.youdaoAppSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var providerBadgeLabel: String {
+        config.provider.displayName
+    }
+
+    init() {
+        self.config = Self.loadConfigFromDisk()
+    }
+
+    // MARK: - Config Persistence
+
+    func setProvider(_ newProvider: TranslationProvider) {
+        config.provider = newProvider
+        saveConfigToDisk()
+    }
+
+    func updateYoudaoCredentials(appKey: String, appSecret: String) {
+        config.youdaoAppKey = appKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.youdaoAppSecret = appSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.provider = .youdao
+        saveConfigToDisk()
+    }
+
+    /// Presents a native modal dialog so the user can enter/edit their Youdao App ID & Secret (persisted locally).
+    /// Returns `true` if the user saved changes.
+    @discardableResult
+    func presentYoudaoConfigDialog() -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "配置有道智云翻译 API"
+        alert.informativeText = """
+        请输入有道智云「文本翻译」应用 ID 和应用密钥。
+        密钥仅保存在本机 ~/Library/Application Support/NotchIsland/translation_config.json（仅当前用户可读），不会上传到其他服务器。
+        """
+
+        let container = NSStackView()
+        container.orientation = .vertical
+        container.alignment = .leading
+        container.spacing = 8
+        container.frame = NSRect(x: 0, y: 0, width: 340, height: 98)
+
+        let idLabel = NSTextField(labelWithString: "应用 ID（appKey）：")
+        idLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        let idField = PasteableTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        idField.placeholderString = "请输入有道智云应用 ID"
+        idField.stringValue = config.youdaoAppKey
+        idField.translatesAutoresizingMaskIntoConstraints = false
+        idField.widthAnchor.constraint(equalToConstant: 340).isActive = true
+
+        let secretLabel = NSTextField(labelWithString: "应用密钥（appSecret）：")
+        secretLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        let secretField = PasteableSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        secretField.placeholderString = "粘贴有道智云应用密钥（支持 ⌘V）"
+        secretField.stringValue = config.youdaoAppSecret
+        secretField.translatesAutoresizingMaskIntoConstraints = false
+        secretField.widthAnchor.constraint(equalToConstant: 340).isActive = true
+
+        container.addArrangedSubview(idLabel)
+        container.addArrangedSubview(idField)
+        container.addArrangedSubview(secretLabel)
+        container.addArrangedSubview(secretField)
+        container.layoutSubtreeIfNeeded()
+
+        alert.accessoryView = container
+        alert.addButton(withTitle: "保存并启用")
+        alert.addButton(withTitle: "取消")
+
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = config.youdaoAppKey.isEmpty ? idField : secretField
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn else { return false }
+
+        updateYoudaoCredentials(appKey: idField.stringValue, appSecret: secretField.stringValue)
+        if hasYoudaoCredentials {
+            needsYoudaoCredentials = false
+            errorMessage = nil
+        }
+        return true
+    }
+
+    func retryLastTranslationIfPossible() {
+        guard let last = lastRequestedText, !last.isEmpty else { return }
+        translate(last)
+    }
+
+    private static func loadConfigFromDisk() -> TranslationConfig {
+        let url = configFileURL
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(TranslationConfig.self, from: data) else {
+            return TranslationConfig()
+        }
+        return decoded
+    }
+
+    private func saveConfigToDisk() {
+        let url = Self.configFileURL
+        let dir = url.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(config)
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            // Non-fatal; keep in-memory config active
+        }
+    }
+
+    // MARK: - Translation Dispatch
 
     func translate(_ rawText: String) {
         cancel()
 
         let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-
-        guard let agyPath = AgyEnvironmentManager.locateAgyCli() else {
-            errorMessage = "未检测到官方 agy CLI，请先在灵动岛 AGY 页面一键安装。"
-            isTranslating = false
-            return
-        }
+        lastRequestedText = text
 
         let targetIsEnglish = Self.isPrimarilyChinese(text)
         directionLabel = targetIsEnglish ? "中 → 英" : "外 → 中"
         translatedText = ""
+        phoneticText = ""
+        dictExplains = []
         errorMessage = nil
+        needsYoudaoCredentials = false
+
+        switch config.provider {
+        case .youdao:
+            translateWithYoudao(text, targetIsEnglish: targetIsEnglish)
+        case .agyCli:
+            translateWithAgyCli(text, targetIsEnglish: targetIsEnglish)
+        }
+    }
+
+    func cancel() {
+        currentRequestID = nil
+        activeTask?.cancel()
+        activeTask = nil
+        if let proc = activeProcess {
+            if proc.isRunning {
+                proc.terminate()
+            }
+            activeProcess = nil
+        }
+        isTranslating = false
+    }
+
+    func reset() {
+        cancel()
+        translatedText = ""
+        phoneticText = ""
+        dictExplains = []
+        errorMessage = nil
+        needsYoudaoCredentials = false
+        directionLabel = ""
+        lastRequestedText = nil
+    }
+
+    // MARK: - Youdao Cloud Translation API v3
+
+    private func translateWithYoudao(_ text: String, targetIsEnglish: Bool) {
+        let appKey = config.youdaoAppKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appSecret = config.youdaoAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !appKey.isEmpty, !appSecret.isEmpty else {
+            isTranslating = false
+            needsYoudaoCredentials = true
+            errorMessage = appKey.isEmpty
+                ? "尚未配置有道智云应用 ID 与密钥，请点击下方按钮填写。"
+                : "已填入应用 ID（\(appKey)），还需填写有道应用密钥即可使用。"
+            return
+        }
+
+        let clipped = String(text.prefix(4000))
+        let salt = UUID().uuidString
+        let curtime = String(Int(Date().timeIntervalSince1970))
+        let input = Self.youdaoTruncate(clipped)
+        let signRaw = "\(appKey)\(input)\(salt)\(curtime)\(appSecret)"
+        let sign = Self.sha256Hex(signRaw)
+
+        let params: [(String, String)] = [
+            ("q", clipped),
+            ("from", "auto"),
+            ("to", targetIsEnglish ? "en" : "zh-CHS"),
+            ("appKey", appKey),
+            ("salt", salt),
+            ("sign", sign),
+            ("signType", "v3"),
+            ("curtime", curtime)
+        ]
+
+        let bodyString = params
+            .map { "\(Self.formURLEncode($0.0))=\(Self.formURLEncode($0.1))" }
+            .joined(separator: "&")
+
+        guard let url = URL(string: "https://openapi.youdao.com/api"),
+              let bodyData = bodyString.data(using: .utf8) else {
+            errorMessage = "无法构造有道翻译请求"
+            isTranslating = false
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 12
+        request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = bodyData
+
+        let requestID = UUID()
+        currentRequestID = requestID
         isTranslating = true
+
+        activeTask = Task { [weak self] in
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.currentRequestID == requestID else { return }
+                    self.activeTask = nil
+                    self.isTranslating = false
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        self.errorMessage = "有道接口 HTTP 错误（\(http.statusCode)）"
+                        return
+                    }
+                    self.parseYoudaoResponse(data)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.currentRequestID == requestID else { return }
+                    self.activeTask = nil
+                    self.isTranslating = false
+                    self.errorMessage = "网络请求失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func parseYoudaoResponse(_ data: Data) {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            errorMessage = "有道返回数据解析失败"
+            return
+        }
+
+        let errorCode = (json["errorCode"] as? String) ?? "\(json["errorCode"] ?? "")"
+        guard errorCode == "0" else {
+            if errorCode == "108" || errorCode == "202" {
+                needsYoudaoCredentials = true
+            }
+            errorMessage = Self.friendlyYoudaoError(code: errorCode)
+            return
+        }
+
+        if let translations = json["translation"] as? [String], !translations.isEmpty {
+            translatedText = translations
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+        }
+
+        if let basic = json["basic"] as? [String: Any] {
+            var phonetics: [String] = []
+            if let us = basic["us-phonetic"] as? String, !us.isEmpty {
+                phonetics.append("美 /\(us)/")
+            }
+            if let uk = basic["uk-phonetic"] as? String, !uk.isEmpty {
+                phonetics.append("英 /\(uk)/")
+            }
+            if phonetics.isEmpty, let general = basic["phonetic"] as? String, !general.isEmpty {
+                phonetics.append("/\(general)/")
+            }
+            phoneticText = phonetics.joined(separator: "  ")
+
+            if let explains = basic["explains"] as? [String] {
+                dictExplains = explains
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+        }
+
+        if translatedText.isEmpty && !dictExplains.isEmpty {
+            translatedText = dictExplains.first ?? ""
+        }
+        if translatedText.isEmpty {
+            errorMessage = "有道未返回译文内容"
+        }
+    }
+
+    private static func youdaoTruncate(_ q: String) -> String {
+        let scalars = Array(q.unicodeScalars)
+        let len = scalars.count
+        if len <= 20 {
+            return q
+        }
+        let head = String(String.UnicodeScalarView(scalars.prefix(10)))
+        let tail = String(String.UnicodeScalarView(scalars.suffix(10)))
+        return "\(head)\(len)\(tail)"
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func formURLEncode(_ text: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+
+    private static func friendlyYoudaoError(code: String) -> String {
+        switch code {
+        case "108":
+            return "有道应用 ID 无效（错误码 108），请核对后重新填写。"
+        case "110":
+            return "该应用尚未绑定「文本翻译」服务（错误码 110），请前往有道智云控制台绑定。"
+        case "202":
+            return "有道签名校验失败（错误码 202），请检查应用 ID 与密钥是否填写正确。"
+        case "401":
+            return "有道智云账户余额不足或欠费（错误码 401）。"
+        case "411":
+            return "访问频率受限（错误码 411），请稍后再试。"
+        default:
+            return "有道翻译返回错误（错误码 \(code)）。"
+        }
+    }
+
+    // MARK: - Optional Fallback: Official agy CLI
+
+    private func translateWithAgyCli(_ text: String, targetIsEnglish: Bool) {
+        guard let agyPath = AgyEnvironmentManager.locateAgyCli() else {
+            errorMessage = "未检测到官方 agy CLI，请先在灵动岛 AGY 页面一键安装，或切换为有道智云翻译。"
+            isTranslating = false
+            return
+        }
 
         let prompt: String
         if targetIsEnglish {
@@ -41,6 +400,7 @@ final class SelectionTranslationService: ObservableObject {
 
         let requestID = UUID()
         currentRequestID = requestID
+        isTranslating = true
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: agyPath)
@@ -120,24 +480,6 @@ final class SelectionTranslationService: ObservableObject {
         }
     }
 
-    func cancel() {
-        currentRequestID = nil
-        if let proc = activeProcess {
-            if proc.isRunning {
-                proc.terminate()
-            }
-            activeProcess = nil
-        }
-        isTranslating = false
-    }
-
-    func reset() {
-        cancel()
-        translatedText = ""
-        errorMessage = nil
-        directionLabel = ""
-    }
-
     private func handleStreamLine(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("{"),
@@ -185,6 +527,40 @@ final class SelectionTranslationService: ObservableObject {
             }
         }
         return cjkCount > 0 && cjkCount >= latinCount
+    }
+}
+
+// MARK: - Accessory-App Friendly Text Fields (Ensure ⌘A/⌘C/⌘V/⌘X/⌘Z work inside NSAlert)
+
+private final class PasteableTextField: NSTextField {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleStandardEditShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private final class PasteableSecureTextField: NSSecureTextField {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleStandardEditShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private extension NSControl {
+    func handleStandardEditShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() else {
+            return false
+        }
+        switch chars {
+        case "v": return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+        case "c": return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+        case "x": return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
+        case "a": return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
+        case "z": return NSApp.sendAction(Selector(("undo:")), to: nil, from: self)
+        default: return false
+        }
     }
 }
 

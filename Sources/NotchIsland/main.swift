@@ -37,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timerQuickMenuItem: NSMenuItem?
     private var selectionToggleMenuItem: NSMenuItem?
     private var selectionExcludeFrontAppMenuItem: NSMenuItem?
+    private var youdaoConfigMenuItem: NSMenuItem?
+    private var translationYoudaoMenuItem: NSMenuItem?
+    private var translationAgyCliMenuItem: NSMenuItem?
+    private var liveStyleHaloMenuItem: NSMenuItem?
+    private var liveStyleSideEarsMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Single-instance enforcement: if another instance is already running, wake it up and exit cleanly.
@@ -163,6 +168,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(excludeFront)
         self.selectionExcludeFrontAppMenuItem = excludeFront
 
+        let youdaoConfig = NSMenuItem(title: "配置有道翻译密钥…", action: #selector(configureYoudaoTranslation), keyEquivalent: "")
+        youdaoConfig.target = self
+        menu.addItem(youdaoConfig)
+        self.youdaoConfigMenuItem = youdaoConfig
+
+        let transEngineItem = NSMenuItem(title: "划词翻译引擎", action: nil, keyEquivalent: "")
+        let transEngineMenu = NSMenu()
+        let youdaoEngineItem = NSMenuItem(title: "有道智云（默认 · 极速）", action: #selector(selectYoudaoTranslationEngine), keyEquivalent: "")
+        youdaoEngineItem.target = self
+        transEngineMenu.addItem(youdaoEngineItem)
+        self.translationYoudaoMenuItem = youdaoEngineItem
+
+        let agyEngineItem = NSMenuItem(title: "官方 agy CLI", action: #selector(selectAgyCliTranslationEngine), keyEquivalent: "")
+        agyEngineItem.target = self
+        transEngineMenu.addItem(agyEngineItem)
+        self.translationAgyCliMenuItem = agyEngineItem
+
+        transEngineMenu.addItem(.separator())
+        let youdaoSubConfig = NSMenuItem(title: "编辑有道应用 ID / 密钥…", action: #selector(configureYoudaoTranslation), keyEquivalent: "")
+        youdaoSubConfig.target = self
+        transEngineMenu.addItem(youdaoSubConfig)
+
+        transEngineItem.submenu = transEngineMenu
+        menu.addItem(transEngineItem)
+
         menu.addItem(.separator())
 
         let hookItem = NSMenuItem(title: "一键配置 Antigravity 实时 Hook", action: #selector(installAgyHook), keyEquivalent: "")
@@ -174,6 +204,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateItem.target = self
         menu.addItem(updateItem)
         self.checkUpdateMenuItem = updateItem
+
+        // Task progress animation style selector
+        let animStyleItem = NSMenuItem(title: "任务进度动画样式", action: nil, keyEquivalent: "")
+        let animStyleMenu = NSMenu()
+        let haloStyleItem = NSMenuItem(title: "环绕刘海流光（默认）", action: #selector(selectNotchHaloStyle), keyEquivalent: "")
+        haloStyleItem.target = self
+        animStyleMenu.addItem(haloStyleItem)
+        self.liveStyleHaloMenuItem = haloStyleItem
+
+        let sideEarsStyleItem = NSMenuItem(title: "刘海两侧（左 Logo + 右进度环）", action: #selector(selectSideEarsStyle), keyEquivalent: "")
+        sideEarsStyleItem.target = self
+        animStyleMenu.addItem(sideEarsStyleItem)
+        self.liveStyleSideEarsMenuItem = sideEarsStyleItem
+        animStyleItem.submenu = animStyleMenu
+        menu.addItem(animStyleItem)
 
         // Preview alert toast submenu
         let previewItem = NSMenuItem(title: "预览灵动岛动效与提醒", action: nil, keyEquivalent: "")
@@ -237,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         prefsMenu.addItem(sysEventsItem)
         self.systemEventsToggleMenuItem = sysEventsItem
 
-        let liveAnimItem = NSMenuItem(title: "刘海两侧实时活动（AGY / 倒计时）", action: #selector(toggleLiveNotchAnimation), keyEquivalent: "")
+        let liveAnimItem = NSMenuItem(title: "刘海实时活动动效（AGY / 倒计时）", action: #selector(toggleLiveNotchAnimation), keyEquivalent: "")
         liveAnimItem.target = self
         prefsMenu.addItem(liveAnimItem)
         self.liveAnimToggleMenuItem = liveAnimItem
@@ -336,6 +381,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLoginMenuItem?.state = launchAtLogin.isEnabled ? .on : .off
         soundToggleMenuItem?.state = agyMonitor.soundEnabled ? .on : .off
         liveAnimToggleMenuItem?.state = (notchController?.liveNotchAnimationEnabled ?? true) ? .on : .off
+        let currentStyle = notchController?.liveAnimationStyle ?? .notchHalo
+        liveStyleHaloMenuItem?.state = currentStyle == .notchHalo ? .on : .off
+        liveStyleSideEarsMenuItem?.state = currentStyle == .sideEars ? .on : .off
         systemEventsToggleMenuItem?.state = systemEventsMonitor.isEnabled ? .on : .off
         hotKeyToggleMenuItem?.state = hotKeyManager.isEnabled ? .on : .off
         followMouseScreenMenuItem?.state = (notchController?.displayPlacementMode == .followMouseScreen) ? .on : .off
@@ -343,6 +391,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fullscreenPauseMenuItem?.state = (notchController?.pauseHoverInFullscreen ?? true) ? .on : .off
         autoCheckUpdateMenuItem?.state = updater.autoCheckEnabled ? .on : .off
         selectionToggleMenuItem?.state = selectionMonitor.isEnabled ? .on : .off
+        youdaoConfigMenuItem?.title = services.selectionTranslator.hasYoudaoCredentials
+            ? "配置有道翻译密钥（已配置 ✓）"
+            : "配置有道翻译密钥（待填密钥）"
+        let currentTransProvider = services.selectionTranslator.provider
+        translationYoudaoMenuItem?.state = currentTransProvider == .youdao ? .on : .off
+        translationAgyCliMenuItem?.state = currentTransProvider == .agyCli ? .on : .off
 
         if let frontApp = NSWorkspace.shared.frontmostApplication,
            let bundleID = frontApp.bundleIdentifier,
@@ -394,6 +448,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         selectionMonitor.toggleExclusion(for: bundleID)
     }
 
+    @objc private func configureYoudaoTranslation() {
+        services.selectionTranslator.presentYoudaoConfigDialog()
+    }
+
+    @objc private func selectYoudaoTranslationEngine() {
+        services.selectionTranslator.setProvider(.youdao)
+        if !services.selectionTranslator.hasYoudaoCredentials {
+            services.selectionTranslator.presentYoudaoConfigDialog()
+        }
+    }
+
+    @objc private func selectAgyCliTranslationEngine() {
+        services.selectionTranslator.setProvider(.agyCli)
+    }
+
     @objc private func installAgyHook() {
         agyMonitor.installHook()
         notchController?.openTab(.agy, pin: true)
@@ -414,6 +483,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func previewGoogleLive() {
         notchController?.previewGoogleLiveActivity()
+    }
+
+    @objc private func selectNotchHaloStyle() {
+        guard let controller = notchController else { return }
+        controller.liveAnimationStyle = .notchHalo
+        if !agyMonitor.isActivelyWorking && !services.agyChat.isStreaming {
+            controller.previewGoogleLiveActivity()
+        }
+    }
+
+    @objc private func selectSideEarsStyle() {
+        guard let controller = notchController else { return }
+        controller.liveAnimationStyle = .sideEars
+        if !agyMonitor.isActivelyWorking && !services.agyChat.isStreaming {
+            controller.previewGoogleLiveActivity()
+        }
     }
 
     @objc private func toggleLiveNotchAnimation() {

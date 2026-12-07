@@ -24,10 +24,15 @@ final class SelectionPopupController {
     private var localKeyMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
-    private let capsuleWidth: CGFloat = 296
-    private let capsuleHeight: CGFloat = 40
-    private let expandedWidth: CGFloat = 340
-    private let expandedHeight: CGFloat = 224
+    // Generous transparent shadow padding around the capsule/card so drop shadows never clip into a rectangular box
+    private let shadowPadX: CGFloat = 20
+    private let shadowPadTop: CGFloat = 14
+    private let shadowPadBottom: CGFloat = 24
+
+    private var capsuleWidth: CGFloat { 290 + shadowPadX * 2 }
+    private var capsuleHeight: CGFloat { 34 + shadowPadTop + shadowPadBottom }
+    private var expandedWidth: CGFloat { 336 + shadowPadX * 2 }
+    private var expandedHeight: CGFloat { 220 + shadowPadTop + shadowPadBottom }
 
     init(services: IslandServices, notchController: NotchPanelController) {
         self.services = services
@@ -41,7 +46,13 @@ final class SelectionPopupController {
         }
         services.selectionMonitor.shouldIgnoreClickAt = { [weak self] point in
             guard let self, let panel = self.panel, panel.isVisible else { return false }
-            return panel.frame.contains(point)
+            let visibleRect = NSRect(
+                x: panel.frame.minX + self.shadowPadX - 4,
+                y: panel.frame.minY + self.shadowPadBottom - 4,
+                width: panel.frame.width - self.shadowPadX * 2 + 8,
+                height: panel.frame.height - self.shadowPadTop - self.shadowPadBottom + 8
+            )
+            return visibleRect.contains(point)
         }
     }
 
@@ -112,12 +123,16 @@ final class SelectionPopupController {
             onAskGemini: { [weak self] in self?.handleAskGemini() },
             onSaveNote: { [weak self] in self?.handleSaveNote() },
             onCopyTranslation: { [weak self] in self?.handleCopyTranslation() },
+            onConfigureYoudao: { [weak self] in self?.handleConfigureYoudao() },
             onDismiss: { [weak self] in self?.dismiss() }
         )
 
         let hosting = NSHostingView(rootView: rootView)
         hosting.autoresizingMask = [.width, .height]
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = hosting
+        p.invalidateShadow()
         self.panel = p
     }
 
@@ -130,24 +145,24 @@ final class SelectionPopupController {
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         var x = anchor.x - width / 2
-        x = min(max(x, visible.minX + 10), visible.maxX - width - 10)
+        x = min(max(x, visible.minX - shadowPadX + 10), visible.maxX - width + shadowPadX - 10)
 
-        // Prefer placing above the cursor; flip below if too close to top bezel / notch
-        let preferredAboveY = anchor.y + 16
+        // Prefer placing visual capsule above the cursor; flip below if too close to top bezel / notch
+        let preferredAboveY = (anchor.y + 14) - shadowPadBottom
         var y: CGFloat
-        if preferredAboveY + height <= visible.maxY - 10 {
+        if preferredAboveY + height - shadowPadTop <= visible.maxY - 10 {
             y = preferredAboveY
         } else {
-            y = max(visible.minY + 10, anchor.y - height - 18)
+            y = max(visible.minY - shadowPadBottom + 10, (anchor.y - 16) + shadowPadTop - height)
         }
 
-        // Keep top edge stable when expanding downward into translation card
+        // Keep visual top edge stable when expanding downward into translation card
         if expanded, panel.isVisible {
             let currentTop = panel.frame.maxY
             let downwardY = currentTop - height
-            if downwardY >= visible.minY + 10 {
+            if downwardY + shadowPadBottom >= visible.minY + 10 {
                 y = downwardY
-                x = min(max(panel.frame.midX - width / 2, visible.minX + 10), visible.maxX - width - 10)
+                x = min(max(panel.frame.midX - width / 2, visible.minX - shadowPadX + 10), visible.maxX - width + shadowPadX - 10)
             }
         }
 
@@ -197,6 +212,17 @@ final class SelectionPopupController {
         }
     }
 
+    private func handleConfigureYoudao() {
+        let captured = state.selection
+        let saved = services.selectionTranslator.presentYoudaoConfigDialog()
+        guard saved, let captured else { return }
+        show(for: captured)
+        state.isShowingTranslation = true
+        state.copiedTranslation = false
+        positionPanel(near: captured.anchorPoint, expanded: true)
+        services.selectionTranslator.translate(captured.text)
+    }
+
     private func showBriefFeedbackAndDismiss(_ message: String) {
         state.feedbackMessage = message
         state.feedbackIsPositive = true
@@ -239,6 +265,7 @@ private struct SelectionCapsuleRootView: View {
     let onAskGemini: () -> Void
     let onSaveNote: () -> Void
     let onCopyTranslation: () -> Void
+    let onConfigureYoudao: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -250,7 +277,9 @@ private struct SelectionCapsuleRootView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(3)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 24)
     }
 
     private var capsuleBar: some View {
@@ -322,7 +351,7 @@ private struct SelectionCapsuleRootView: View {
                     Capsule(style: .continuous)
                         .stroke(IslandTheme.specularStroke(topOpacity: 0.22, bottomOpacity: 0.08), lineWidth: 0.75)
                 )
-                .shadow(color: Color.black.opacity(0.45), radius: 10, x: 0, y: 4)
+                .shadow(color: Color.black.opacity(0.38), radius: 8, x: 0, y: 3)
         )
     }
 
@@ -339,7 +368,7 @@ private struct SelectionCapsuleRootView: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(IslandTheme.blue)
 
-                Text(translator.directionLabel.isEmpty ? "翻译结果" : "翻译 · \(translator.directionLabel)")
+                Text(translator.directionLabel.isEmpty ? translator.providerBadgeLabel : "\(translator.providerBadgeLabel) · \(translator.directionLabel)")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.86))
 
@@ -379,24 +408,70 @@ private struct SelectionCapsuleRootView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 if let err = translator.errorMessage {
-                    Text(err)
-                        .font(.system(size: 11))
-                        .foregroundStyle(IslandTheme.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(translator.needsYoudaoCredentials ? IslandTheme.amber : IslandTheme.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if translator.needsYoudaoCredentials {
+                            Button(action: onConfigureYoudao) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "key.fill")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text("填写有道应用密钥")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(IslandTheme.blue)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 } else if translator.translatedText.isEmpty && translator.isTranslating {
-                    Text("正在通过官方 agy CLI 翻译…")
+                    Text("正在通过\(translator.providerBadgeLabel)翻译…")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.48))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    Text(translator.translatedText)
-                        .font(.system(size: 12, weight: .regular))
-                        .lineSpacing(3)
-                        .foregroundStyle(.white.opacity(0.94))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(translator.translatedText)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineSpacing(3)
+                            .foregroundStyle(.white.opacity(0.95))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if !translator.phoneticText.isEmpty {
+                            Text(translator.phoneticText)
+                                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                                .foregroundStyle(IslandTheme.blue.opacity(0.85))
+                                .textSelection(.enabled)
+                        }
+
+                        if !translator.dictExplains.isEmpty {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.08))
+                                .frame(height: 0.5)
+                                .padding(.vertical, 1)
+
+                            ForEach(Array(translator.dictExplains.prefix(5).enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.system(size: 10.5, weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.74))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                 }
             }
             .frame(maxHeight: 132)
@@ -420,7 +495,7 @@ private struct SelectionCapsuleRootView: View {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .stroke(IslandTheme.specularStroke(topOpacity: 0.20, bottomOpacity: 0.07), lineWidth: 0.75)
                 )
-                .shadow(color: Color.black.opacity(0.50), radius: 14, x: 0, y: 6)
+                .shadow(color: Color.black.opacity(0.42), radius: 11, x: 0, y: 5)
         )
     }
 }

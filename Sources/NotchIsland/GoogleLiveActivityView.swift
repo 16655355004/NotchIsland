@@ -424,3 +424,255 @@ struct GoogleNotchLiveActivityView: View {
         }
     }
 }
+
+/// Luminous 4-color Google/Gemini halo progress animation wrapping tightly around the physical MacBook notch contour.
+/// - Indeterminate: continuous flowing 4-color aurora rim + ambient glow + traveling white-hot energy comet.
+/// - Determinate steps (`total > 0`): translucent full-contour track + glowing 4-color progress fill (`0 -> progress`) with spark tip.
+/// - Waiting for approval: pulsing warm amber/gold breathing halo around the entire notch edge.
+struct NotchHaloProgressOverlay: View {
+    @ObservedObject var agyMonitor: AntigravityMonitor
+    @ObservedObject var agyChat: AntigravityChatService
+    let topShoulderRadius: CGFloat
+    let bottomCornerRadius: CGFloat
+    let isPreviewing: Bool
+    let previewStartedAt: Date?
+
+    private let gBlue = Color(red: 0.22, green: 0.56, blue: 1.00)
+    private let gRed = Color(red: 0.96, green: 0.30, blue: 0.25)
+    private let gYellow = Color(red: 1.00, green: 0.78, blue: 0.12)
+    private let gGreen = Color(red: 0.18, green: 0.82, blue: 0.44)
+    private let amber = Color(red: 1.00, green: 0.76, blue: 0.22)
+    private let amberDeep = Color(red: 1.00, green: 0.52, blue: 0.12)
+
+    private var isNeedsApproval: Bool {
+        agyMonitor.overallState == .needsApproval
+    }
+
+    private var liveSteps: [AgyStepItem] {
+        if let session = agyMonitor.primarySession, !session.steps.isEmpty {
+            let hasIncomplete = session.steps.contains { !$0.isDone }
+            if hasIncomplete {
+                return session.steps
+            }
+        }
+        return []
+    }
+
+    private var borderShape: DynamicNotchBorderShape {
+        DynamicNotchBorderShape(
+            topShoulderRadius: topShoulderRadius,
+            bottomCornerRadius: bottomCornerRadius
+        )
+    }
+
+    var body: some View {
+        let steps = liveSteps
+        let realDone = steps.filter(\.isDone).count
+        let realTotal = steps.count
+        let realInProgress = steps.contains(where: \.isInProgress)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600.0)
+
+            let effectiveSteps: (done: Int, total: Int, inProgress: Bool) = {
+                if isPreviewing && realTotal == 0 {
+                    let elapsed = max(0, context.date.timeIntervalSince(previewStartedAt ?? context.date))
+                    if elapsed < 2.4 {
+                        return (0, 0, true)
+                    } else {
+                        let stepDone = min(3, max(1, Int((elapsed - 2.4) / 0.95) + 1))
+                        return (stepDone, 4, true)
+                    }
+                }
+                return (realDone, realTotal, realInProgress)
+            }()
+
+            if isNeedsApproval {
+                approvalHalo(t: t)
+            } else if effectiveSteps.total > 0 {
+                determinateHalo(
+                    t: t,
+                    done: effectiveSteps.done,
+                    total: effectiveSteps.total,
+                    hasInProgress: effectiveSteps.inProgress
+                )
+            } else {
+                indeterminateHalo(t: t)
+            }
+        }
+    }
+
+    private func fourColorAngularGradient(angleDegrees: Double) -> AngularGradient {
+        AngularGradient(
+            gradient: Gradient(colors: [gBlue, gGreen, gYellow, gRed, gBlue]),
+            center: UnitPoint(x: 0.5, y: 0.15),
+            angle: .degrees(angleDegrees)
+        )
+    }
+
+    // MARK: - Mode 1: Waiting for Approval (Warm Amber Breathing Halo)
+    private func approvalHalo(t: Double) -> some View {
+        let breath = 0.45 + 0.40 * (0.5 + 0.5 * sin(t * 4.2))
+        let sweep = (t * 0.65).truncatingRemainder(dividingBy: 1.0)
+        let segStart = max(0, sweep - 0.18)
+        let segEnd = min(1, sweep)
+        let edgeFade = min(1.0, min(sweep / 0.10, (1.0 - sweep) / 0.10))
+
+        return ZStack {
+            // Soft outer amber aura
+            borderShape
+                .stroke(
+                    LinearGradient(
+                        colors: [amberDeep, amber, amberDeep],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: 7.0, lineCap: .round, lineJoin: .round)
+                )
+                .blur(radius: 6.5)
+                .opacity(breath)
+
+            // Crisp amber rim hugging the notch
+            borderShape
+                .stroke(
+                    LinearGradient(
+                        colors: [amber.opacity(0.85), Color.white.opacity(0.95), amber.opacity(0.85)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                )
+                .opacity(0.78 + 0.22 * breath)
+
+            // Traveling warm-white attention shimmer
+            if segEnd > segStart {
+                borderShape
+                    .trim(from: segStart, to: segEnd)
+                    .stroke(
+                        Color.white.opacity(0.85 * max(0, edgeFade)),
+                        style: StrokeStyle(lineWidth: 2.8, lineCap: .round)
+                    )
+                    .blur(radius: 1.2)
+            }
+        }
+    }
+
+    // MARK: - Mode 2: Determinate Step Progress Wrapping Around the Notch
+    private func determinateHalo(t: Double, done: Int, total: Int, hasInProgress: Bool) -> some View {
+        let clampedTotal = max(1, total)
+        let clampedDone = min(max(0, done), clampedTotal)
+        let progress: Double = {
+            if clampedDone >= clampedTotal { return 1.0 }
+            let base = Double(clampedDone) / Double(clampedTotal)
+            let activeBoost = hasInProgress ? (0.42 + 0.14 * sin(t * 3.2)) : (0.18 + 0.08 * sin(t * 2.6))
+            return min(0.96, max(0.14, base + activeBoost / Double(clampedTotal)))
+        }()
+
+        let colorSpin = (t * 115.0).truncatingRemainder(dividingBy: 360.0)
+        let auraBreath = 0.44 + 0.26 * (0.5 + 0.5 * sin(t * 3.0))
+        let shimmerPos = (t * 0.58).truncatingRemainder(dividingBy: 1.0) * progress
+        let shimmerStart = max(0, shimmerPos - 0.10)
+        let shimmerEnd = min(progress, shimmerPos)
+        let tipStart = max(0, progress - 0.045)
+
+        return ZStack {
+            // Subtle dark-glass perimeter track showing remaining capacity
+            borderShape
+                .stroke(
+                    Color.white.opacity(0.16),
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round, lineJoin: .round)
+                )
+
+            // Outer ambient 4-color bloom along filled portion
+            borderShape
+                .trim(from: 0, to: progress)
+                .stroke(
+                    fourColorAngularGradient(angleDegrees: colorSpin),
+                    style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round)
+                )
+                .blur(radius: 5.5)
+                .opacity(auraBreath)
+
+            // Crisp 4-color flowing progress bar
+            borderShape
+                .trim(from: 0, to: progress)
+                .stroke(
+                    fourColorAngularGradient(angleDegrees: colorSpin),
+                    style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round)
+                )
+
+            // Gliding energy shimmer inside the filled arc
+            if shimmerEnd > shimmerStart {
+                borderShape
+                    .trim(from: shimmerStart, to: shimmerEnd)
+                    .stroke(
+                        Color.white.opacity(0.42),
+                        style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                    )
+                    .blur(radius: 1.0)
+            }
+
+            // White-hot leading progress tip
+            borderShape
+                .trim(from: tipStart, to: progress)
+                .stroke(
+                    Color.white.opacity(0.95),
+                    style: StrokeStyle(lineWidth: 3.1, lineCap: .round)
+                )
+                .shadow(color: gBlue.opacity(0.95), radius: 3.5)
+        }
+    }
+
+    // MARK: - Mode 3: Indeterminate Flowing 4-Color Aurora + Traveling Comet Around Notch
+    private func indeterminateHalo(t: Double) -> some View {
+        let colorSpin = (t * 140.0).truncatingRemainder(dividingBy: 360.0)
+        let auraBreath = 0.42 + 0.24 * (0.5 + 0.5 * sin(t * 2.8))
+
+        // Smooth looping energy comet emerging from left bezel, sweeping under notch, exiting right bezel
+        let cycle = (t * 0.56).truncatingRemainder(dividingBy: 1.0)
+        let cometSpan = 0.24
+        let rawStart = cycle * (1.0 + cometSpan) - cometSpan
+        let cometStart = max(0.0, min(1.0, rawStart))
+        let cometEnd = max(0.0, min(1.0, rawStart + cometSpan))
+        let headStart = max(cometStart, cometEnd - 0.045)
+        let edgeFade = min(1.0, min((rawStart + cometSpan) / 0.12, (1.0 - rawStart) / 0.12))
+
+        return ZStack {
+            // Layer 1: Wide soft luminous 4-color outer aura hugging the notch
+            borderShape
+                .stroke(
+                    fourColorAngularGradient(angleDegrees: colorSpin),
+                    style: StrokeStyle(lineWidth: 7.0, lineCap: .round, lineJoin: .round)
+                )
+                .blur(radius: 6.2)
+                .opacity(auraBreath)
+
+            // Layer 2: Continuous crisp 4-color neon rim
+            borderShape
+                .stroke(
+                    fourColorAngularGradient(angleDegrees: colorSpin),
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                )
+                .opacity(0.92)
+
+            // Layer 3: Luminous traveling energy ribbon + bright leading spark
+            if cometEnd > cometStart {
+                borderShape
+                    .trim(from: cometStart, to: cometEnd)
+                    .stroke(
+                        Color.white.opacity(0.55 * max(0, edgeFade)),
+                        style: StrokeStyle(lineWidth: 3.0, lineCap: .round)
+                    )
+                    .blur(radius: 1.4)
+
+                borderShape
+                    .trim(from: headStart, to: cometEnd)
+                    .stroke(
+                        Color.white.opacity(0.96 * max(0, edgeFade)),
+                        style: StrokeStyle(lineWidth: 3.2, lineCap: .round)
+                    )
+                    .shadow(color: gBlue.opacity(0.9), radius: 3.5)
+            }
+        }
+    }
+}

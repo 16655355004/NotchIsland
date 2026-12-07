@@ -101,7 +101,7 @@ final class TextSelectionMonitor: ObservableObject {
         隐私与合规承诺：
         • 气泡弹出 100% 本地离线完成，绝不后台静默上传划选内容
         • 自动跳过密码输入框与常见密码管理器，绝不记录键盘击键
-        • 仅在你主动点击「翻译」或「问 Gemini」时，才将该段文字交由本机官方 agy CLI 处理
+        • 仅在你主动点击「翻译」或「问 Gemini」时，才将该段文字发送至已配置的翻译接口（有道智云）或本机官方 agy CLI 处理
         • 随时可在菜单栏关闭或在特定应用中一键屏蔽
         """
         alert.addButton(withTitle: "同意并前往授权")

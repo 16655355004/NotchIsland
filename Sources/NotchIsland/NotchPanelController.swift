@@ -41,13 +41,15 @@ final class IslandState: ObservableObject {
     @Published var isExternalFileDragTargeted: Bool = false
     @Published var isPreviewingAgyLive: Bool = false
     @Published var previewLiveStartedAt: Date?
+    @Published var liveAnimationStyle: LiveNotchAnimationStyle
     @Published var geometry: NotchGeometry
 
     var isExpanded: Bool { mode == .expanded }
     var isShowingToast: Bool { mode == .toast }
 
-    init(geometry: NotchGeometry) {
+    init(geometry: NotchGeometry, liveAnimationStyle: LiveNotchAnimationStyle = .notchHalo) {
         self.geometry = geometry
+        self.liveAnimationStyle = liveAnimationStyle
     }
 }
 
@@ -87,6 +89,15 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    var liveAnimationStyle: LiveNotchAnimationStyle {
+        didSet {
+            UserDefaults.standard.set(liveAnimationStyle.rawValue, forKey: liveAnimStyleKey)
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
+                state.liveAnimationStyle = liveAnimationStyle
+            }
+        }
+    }
+
     var displayPlacementMode: DisplayPlacementMode {
         didSet {
             UserDefaults.standard.set(displayPlacementMode.rawValue, forKey: displayModeKey)
@@ -107,6 +118,7 @@ final class NotchPanelController: NSObject {
     }
 
     private let liveAnimKey = "com.dwh.NotchIsland.liveNotchAnimationEnabled"
+    private let liveAnimStyleKey = "com.dwh.NotchIsland.liveAnimationStyle"
     private let displayModeKey = "com.dwh.NotchIsland.displayPlacementMode"
     private let hoverDelayKey = "com.dwh.NotchIsland.hoverDelayEnabled"
     private let fullscreenPauseKey = "com.dwh.NotchIsland.pauseHoverInFullscreen"
@@ -142,6 +154,15 @@ final class NotchPanelController: NSObject {
             self.liveNotchAnimationEnabled = UserDefaults.standard.bool(forKey: liveAnimKey)
         }
 
+        let resolvedAnimStyle: LiveNotchAnimationStyle
+        if let savedStyle = UserDefaults.standard.string(forKey: liveAnimStyleKey),
+           let parsedStyle = LiveNotchAnimationStyle(rawValue: savedStyle) {
+            resolvedAnimStyle = parsedStyle
+        } else {
+            resolvedAnimStyle = .notchHalo
+        }
+        self.liveAnimationStyle = resolvedAnimStyle
+
         if let savedMode = UserDefaults.standard.string(forKey: displayModeKey),
            let parsed = DisplayPlacementMode(rawValue: savedMode) {
             self.displayPlacementMode = parsed
@@ -162,7 +183,10 @@ final class NotchPanelController: NSObject {
         }
 
         self.services = services
-        self.state = IslandState(geometry: NotchGeometry.resolve(mode: displayPlacementMode))
+        self.state = IslandState(
+            geometry: NotchGeometry.resolve(mode: displayPlacementMode),
+            liveAnimationStyle: resolvedAnimStyle
+        )
         super.init()
 
         agyMonitor.onNewAlert = { [weak self] alert in

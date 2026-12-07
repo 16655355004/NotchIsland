@@ -12,6 +12,18 @@ enum DisplayPlacementMode: String, CaseIterable {
     }
 }
 
+enum LiveNotchAnimationStyle: String, CaseIterable {
+    case notchHalo
+    case sideEars
+
+    var displayName: String {
+        switch self {
+        case .notchHalo: return "环绕刘海流光"
+        case .sideEars: return "刘海两侧（左 Logo + 右进度环）"
+        }
+    }
+}
+
 struct NotchGeometry: Equatable {
     let screenFrame: NSRect
     let notchWidth: CGFloat
@@ -26,6 +38,10 @@ struct NotchGeometry: Equatable {
     var liveActivityWidth: CGFloat { notchWidth + 84 }
     var liveActivityTimerWidth: CGFloat { notchWidth + 108 }
     var liveActivityHeight: CGFloat { max(notchHeight, 34) }
+
+    // Concentric Around-Notch Halo dimensions (tight luminous rim wrapping physical camera notch)
+    var liveActivityHaloWidth: CGFloat { notchWidth + 24 }
+    var liveActivityHaloHeight: CGFloat { max(notchHeight, 34) + 6 }
 
     // Compact Alert Toast Pill dimensions (pops smoothly out of the notch on AGY events)
     let toastWidth: CGFloat = 420
