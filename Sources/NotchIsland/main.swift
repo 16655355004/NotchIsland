@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private let services = IslandServices()
     private var notchController: NotchPanelController?
+    private var selectionPopupController: SelectionPopupController?
 
     private var metricsMonitor: SystemMetricsMonitor { services.metrics }
     private var clipboardMonitor: ClipboardMonitor { services.clipboard }
@@ -17,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var focusTimer: FocusTimerManager { services.focusTimer }
     private var hotKeyManager: HotKeyManager { services.hotKeys }
     private var launchAtLogin: LaunchAtLoginManager { services.launchAtLogin }
+    private var selectionMonitor: TextSelectionMonitor { services.selectionMonitor }
 
     private var summaryMenuItem: NSMenuItem?
     private var agySummaryMenuItem: NSMenuItem?
@@ -33,6 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var checkUpdateMenuItem: NSMenuItem?
     private var hookSetupMenuItem: NSMenuItem?
     private var timerQuickMenuItem: NSMenuItem?
+    private var selectionToggleMenuItem: NSMenuItem?
+    private var selectionExcludeFrontAppMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Single-instance enforcement: if another instance is already running, wake it up and exit cleanly.
@@ -49,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.start()
         self.notchController = controller
+        self.selectionPopupController = SelectionPopupController(services: services, notchController: controller)
 
         // Refresh quota immediately once user consents to auto-install agy CLI
         agyEnv.onCliInstalled = { [weak self] in
@@ -88,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotKeyManager.stop()
+        selectionPopupController?.stop()
         notchController?.stop()
         instanceGuard.release()
     }
@@ -144,6 +150,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         quickTimer.target = self
         menu.addItem(quickTimer)
         self.timerQuickMenuItem = quickTimer
+
+        menu.addItem(.separator())
+
+        let selectionToggle = NSMenuItem(title: "划词助手（复制 / 翻译 / 问 Gemini / 存便签）", action: #selector(toggleSelectionAssistant), keyEquivalent: "")
+        selectionToggle.target = self
+        menu.addItem(selectionToggle)
+        self.selectionToggleMenuItem = selectionToggle
+
+        let excludeFront = NSMenuItem(title: "在当前应用中暂停划词", action: #selector(toggleExcludeFrontmostApp), keyEquivalent: "")
+        excludeFront.target = self
+        menu.addItem(excludeFront)
+        self.selectionExcludeFrontAppMenuItem = excludeFront
 
         menu.addItem(.separator())
 
@@ -265,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         launchAtLogin.refreshStatus()
         agyMonitor.checkHookStatus()
         agyEnv.refreshStatus()
+        selectionMonitor.refreshTrustStatus()
 
         let snap = metricsMonitor.snapshot
         let memStr = "\(snap.usagePercent)% (\(SystemMetricsMonitor.formatBytes(snap.usedBytes)))"
@@ -323,6 +342,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hoverDelayMenuItem?.state = (notchController?.hoverDelayEnabled ?? true) ? .on : .off
         fullscreenPauseMenuItem?.state = (notchController?.pauseHoverInFullscreen ?? true) ? .on : .off
         autoCheckUpdateMenuItem?.state = updater.autoCheckEnabled ? .on : .off
+        selectionToggleMenuItem?.state = selectionMonitor.isEnabled ? .on : .off
+
+        if let frontApp = NSWorkspace.shared.frontmostApplication,
+           let bundleID = frontApp.bundleIdentifier,
+           bundleID != Bundle.main.bundleIdentifier {
+            let appName = frontApp.localizedName ?? bundleID
+            let excluded = selectionMonitor.isExcluded(bundleID: bundleID)
+            selectionExcludeFrontAppMenuItem?.title = excluded ? "恢复在「\(appName)」中划词" : "在「\(appName)」中禁用划词"
+            selectionExcludeFrontAppMenuItem?.isHidden = !selectionMonitor.isEnabled
+            selectionExcludeFrontAppMenuItem?.isEnabled = true
+        } else {
+            selectionExcludeFrontAppMenuItem?.isHidden = true
+        }
     }
 
     @objc private func toggleIsland() {
@@ -351,6 +383,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             focusTimer.start(minutes: 25)
         }
+    }
+
+    @objc private func toggleSelectionAssistant() {
+        selectionMonitor.toggleWithPrivacyConsent()
+    }
+
+    @objc private func toggleExcludeFrontmostApp() {
+        guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return }
+        selectionMonitor.toggleExclusion(for: bundleID)
     }
 
     @objc private func installAgyHook() {

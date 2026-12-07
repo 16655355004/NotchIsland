@@ -272,6 +272,7 @@ struct NotchIslandView: View {
                 agyMonitor: services.agyMonitor,
                 focusTimer: services.focusTimer,
                 updater: services.updater,
+                selectionMonitor: services.selectionMonitor,
                 notchWidth: geo.notchWidth,
                 notchHeight: geo.notchHeight,
                 isPinned: state.isPinned,
@@ -462,6 +463,7 @@ private struct TopEarHeaderView: View {
     @ObservedObject var agyMonitor: AntigravityMonitor
     @ObservedObject var focusTimer: FocusTimerManager
     @ObservedObject var updater: AppUpdaterService
+    @ObservedObject var selectionMonitor: TextSelectionMonitor
     let notchWidth: CGFloat
     let notchHeight: CGFloat
     let isPinned: Bool
@@ -560,6 +562,30 @@ private struct TopEarHeaderView: View {
                     .buttonStyle(.plain)
                     .help("发现新版本 v\(release.version)，点击立即下载并自动更新重启")
                 }
+
+                Button(action: { selectionMonitor.toggleWithPrivacyConsent() }) {
+                    HStack(spacing: 3.5) {
+                        Circle()
+                            .fill(selectionMonitor.isEnabled ? IslandTheme.blue : Color.white.opacity(0.28))
+                            .frame(width: 5, height: 5)
+                            .shadow(color: selectionMonitor.isEnabled ? IslandTheme.blue.opacity(0.85) : .clear, radius: 2.5)
+                        Text("划词")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(selectionMonitor.isEnabled ? .white.opacity(0.92) : .white.opacity(0.58))
+                    }
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule()
+                            .fill(selectionMonitor.isEnabled ? IslandTheme.blue.opacity(0.22) : Color.white.opacity(0.06))
+                            .overlay(
+                                Capsule()
+                                    .stroke(selectionMonitor.isEnabled ? IslandTheme.blue.opacity(0.45) : Color.clear, lineWidth: 0.6)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(selectionMonitor.isEnabled ? "划词助手已开启（点击关闭）" : "点击开启划词助手（复制 / 翻译 / 问 Gemini / 存便签）")
 
                 Button(action: { agyMonitor.soundEnabled.toggle() }) {
                     Image(systemName: agyMonitor.soundEnabled ? "bell.fill" : "bell.slash")

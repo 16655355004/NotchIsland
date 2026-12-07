@@ -77,6 +77,7 @@ final class ClipboardMonitor: ObservableObject {
 
     let maxItems = 50
     private var lastChangeCount: Int
+    private var isInternallySuppressed = false
     private var timer: Timer?
     private var clearCopiedFeedbackTask: Task<Void, Never>?
     private var imageCache: [UUID: NSImage] = [:]
@@ -250,7 +251,25 @@ final class ClipboardMonitor: ObservableObject {
         saveItems()
     }
 
+    func beginInternalSuppression() {
+        isInternallySuppressed = true
+    }
+
+    func endInternalSuppression() {
+        lastChangeCount = NSPasteboard.general.changeCount
+        isInternallySuppressed = false
+    }
+
+    func copyPlainText(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        lastChangeCount = pb.changeCount
+        captureCurrentPasteboard(ignoreConcealed: false)
+    }
+
     private func pollPasteboard() {
+        guard !isInternallySuppressed else { return }
         let currentCount = NSPasteboard.general.changeCount
         guard currentCount != lastChangeCount else { return }
         lastChangeCount = currentCount

@@ -90,6 +90,22 @@ final class NotesStore: ObservableObject {
         saveImmediately()
     }
 
+    func appendSelectionText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let id = currentNote?.id,
+              let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+
+        let existing = notes[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if existing.isEmpty {
+            notes[idx].content = trimmed
+        } else {
+            notes[idx].content = existing + "\n\n" + trimmed
+        }
+        notes[idx].updatedAt = Date()
+        saveImmediately()
+    }
+
     func copyCurrentNote() {
         let text = currentText
         guard !text.isEmpty else { return }

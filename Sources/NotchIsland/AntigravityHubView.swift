@@ -208,9 +208,16 @@ struct AntigravityHubView: View {
 
     private func consumePendingDraftIfNeeded() {
         if let staged = chat.pendingDraftPrompt, !staged.isEmpty {
+            let shouldAutoSend = chat.shouldAutoSendPendingPrompt
             subMode = .quickChat
-            draftPrompt = staged
             chat.pendingDraftPrompt = nil
+            chat.shouldAutoSendPendingPrompt = false
+            if shouldAutoSend && chat.isCliAvailable && !chat.isStreaming {
+                draftPrompt = ""
+                chat.sendPrompt(staged)
+            } else {
+                draftPrompt = staged
+            }
         }
     }
 

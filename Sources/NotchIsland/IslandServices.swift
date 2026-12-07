@@ -18,9 +18,17 @@ final class IslandServices {
     let focusTimer = FocusTimerManager()
     let hotKeys = HotKeyManager()
     let launchAtLogin = LaunchAtLoginManager()
+    let selectionMonitor: TextSelectionMonitor
+    let selectionTranslator = SelectionTranslationService()
+
+    init() {
+        self.selectionMonitor = TextSelectionMonitor(clipboardMonitor: clipboard)
+    }
 
     func stopAll() {
         hotKeys.stop()
+        selectionMonitor.stop()
+        selectionTranslator.cancel()
         systemEvents.stop()
         agyMonitor.stop()
         agyQuota.stop()

@@ -28,6 +28,7 @@ final class AntigravityChatService: ObservableObject {
     @Published var workingDirectory: URL
     @Published private(set) var recentWorkspaces: [URL] = []
     @Published var pendingDraftPrompt: String?
+    @Published var shouldAutoSendPendingPrompt: Bool = false
 
     var onChatEventAlert: ((AgyAlertEvent) -> Void)?
 
@@ -88,9 +89,10 @@ final class AntigravityChatService: ObservableObject {
         UserDefaults.standard.set(recentWorkspaces.map(\.path), forKey: recentWorkspacesKey)
     }
 
-    func stageDraftPrompt(_ text: String) {
+    func stageDraftPrompt(_ text: String, autoSend: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        shouldAutoSendPendingPrompt = autoSend
         pendingDraftPrompt = String(trimmed.prefix(3000))
     }
 

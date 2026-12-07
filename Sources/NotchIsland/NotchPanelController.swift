@@ -293,6 +293,11 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    func askGeminiFromSelection(_ text: String) {
+        agyChat.stageDraftPrompt(text, autoSend: true)
+        openTab(.agy, pin: true)
+    }
+
     func toggleManualExpand() {
         if state.mode == .expanded {
             state.isPinned = false
