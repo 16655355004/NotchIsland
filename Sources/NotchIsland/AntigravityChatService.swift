@@ -50,7 +50,7 @@ final class AntigravityChatService: ObservableObject {
     }
 
     var agyBinaryPath: String? {
-        agyBinaryCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        AgyEnvironmentManager.locateAgyCli()
     }
 
     var isCliAvailable: Bool {

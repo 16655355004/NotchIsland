@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let agyMonitor = AntigravityMonitor()
     private let agyChat = AntigravityChatService()
     private let agyQuota = AntigravityQuotaService()
+    private let agyEnv = AgyEnvironmentManager()
+    private let updater = AppUpdaterService()
     private let portMonitor = PortMonitor()
     private let systemEventsMonitor = SystemEventsMonitor()
     private let focusTimer = FocusTimerManager()
@@ -29,6 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var followMouseScreenMenuItem: NSMenuItem?
     private var hoverDelayMenuItem: NSMenuItem?
     private var fullscreenPauseMenuItem: NSMenuItem?
+    private var autoCheckUpdateMenuItem: NSMenuItem?
+    private var checkUpdateMenuItem: NSMenuItem?
     private var hookSetupMenuItem: NSMenuItem?
     private var timerQuickMenuItem: NSMenuItem?
 
@@ -49,6 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             agyMonitor: agyMonitor,
             agyChat: agyChat,
             agyQuota: agyQuota,
+            agyEnv: agyEnv,
+            updater: updater,
             portMonitor: portMonitor,
             systemEventsMonitor: systemEventsMonitor,
             focusTimer: focusTimer
@@ -58,6 +64,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         controller.start()
         self.notchController = controller
+
+        // Refresh quota immediately once user consents to auto-install agy CLI
+        agyEnv.onCliInstalled = { [weak self] in
+            self?.agyQuota.markStale()
+            self?.agyQuota.refresh(force: true)
+        }
+
+        // Release single-instance lock right before relaunching into updated app bundle
+        updater.onBeforeRelaunchTerminate = { [weak self] in
+            self?.instanceGuard.release()
+        }
+        updater.start()
 
         // Wake & expand existing island when user launches app a second time
         instanceGuard.observeReopenRequests { [weak self] in
@@ -149,6 +167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(hookItem)
         self.hookSetupMenuItem = hookItem
 
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(handleCheckOrInstallUpdate), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+        self.checkUpdateMenuItem = updateItem
+
         // Preview alert toast submenu
         let previewItem = NSMenuItem(title: "预览灵动岛动效与提醒", action: nil, keyEquivalent: "")
         let previewMenu = NSMenu()
@@ -228,6 +251,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         prefsMenu.addItem(loginItem)
         self.launchAtLoginMenuItem = loginItem
 
+        let autoUpdateItem = NSMenuItem(title: "自动检查更新", action: #selector(toggleAutoCheckUpdates), keyEquivalent: "")
+        autoUpdateItem.target = self
+        prefsMenu.addItem(autoUpdateItem)
+        self.autoCheckUpdateMenuItem = autoUpdateItem
+
         prefsItem.submenu = prefsMenu
         menu.addItem(prefsItem)
 
@@ -251,16 +279,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         metricsMonitor.refresh()
         launchAtLogin.refreshStatus()
         agyMonitor.checkHookStatus()
+        agyEnv.refreshStatus()
 
         let snap = metricsMonitor.snapshot
         let memStr = "\(snap.usagePercent)% (\(SystemMetricsMonitor.formatBytes(snap.usedBytes)))"
         let swapStr = SystemMetricsMonitor.formatBytes(snap.swapUsedBytes)
         summaryMenuItem?.title = "内存 \(memStr) · CPU \(metricsMonitor.cpuUsagePercent)% · Swap \(swapStr)"
 
-        if let session = agyMonitor.primarySession {
+        if !agyEnv.isAntigravityAppInstalled {
+            agySummaryMenuItem?.title = "Antigravity: 未安装客户端（点击 AGY 下载）"
+        } else if !agyEnv.isCliInstalled {
+            agySummaryMenuItem?.title = "Antigravity: 未安装 agy CLI（可在 AGY 页一键安装）"
+        } else if let session = agyMonitor.primarySession {
             agySummaryMenuItem?.title = "Antigravity: \(session.status.displayLabel) · \(session.workspace)"
         } else {
             agySummaryMenuItem?.title = agyMonitor.isHookConfigured ? "Antigravity: 待命中（Hook 已就绪）" : "Antigravity: 未配置 Hook"
+        }
+
+        switch updater.status {
+        case .available(let release):
+            checkUpdateMenuItem?.title = "发现新版本 v\(release.version) · 立即更新"
+        case .checking:
+            checkUpdateMenuItem?.title = "正在检查更新…"
+        case .downloading(let ver, let p):
+            checkUpdateMenuItem?.title = "正在下载 v\(ver) (\(Int((p * 100).rounded()))%)…"
+        case .installing(let ver):
+            checkUpdateMenuItem?.title = "正在安装 v\(ver)…"
+        case .upToDate:
+            checkUpdateMenuItem?.title = "已是最新版本 (v\(updater.currentVersion)) ✓"
+        case .failed:
+            checkUpdateMenuItem?.title = "检查更新失败 · 点击重试"
+        case .idle:
+            checkUpdateMenuItem?.title = "检查更新… (当前 v\(updater.currentVersion))"
         }
 
         if let isExpanded = notchController?.state.isExpanded, isExpanded {
@@ -287,6 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         followMouseScreenMenuItem?.state = (notchController?.displayPlacementMode == .followMouseScreen) ? .on : .off
         hoverDelayMenuItem?.state = (notchController?.hoverDelayEnabled ?? true) ? .on : .off
         fullscreenPauseMenuItem?.state = (notchController?.pauseHoverInFullscreen ?? true) ? .on : .off
+        autoCheckUpdateMenuItem?.state = updater.autoCheckEnabled ? .on : .off
     }
 
     @objc private func toggleIsland() {
@@ -320,6 +371,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func installAgyHook() {
         agyMonitor.installHook()
         notchController?.openTab(.agy, pin: true)
+    }
+
+    @objc private func handleCheckOrInstallUpdate() {
+        if let release = updater.availableRelease {
+            notchController?.openTab(.overview, pin: true)
+            updater.downloadAndInstall(release)
+        } else {
+            updater.checkForUpdates(userInitiated: true)
+        }
+    }
+
+    @objc private func toggleAutoCheckUpdates() {
+        updater.autoCheckEnabled.toggle()
     }
 
     @objc private func previewGoogleLive() {

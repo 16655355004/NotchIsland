@@ -163,6 +163,7 @@ struct AntigravityHubView: View {
     @ObservedObject var monitor: AntigravityMonitor
     @ObservedObject var chat: AntigravityChatService
     @ObservedObject var quota: AntigravityQuotaService
+    @ObservedObject var env: AgyEnvironmentManager
 
     let onEditingActivated: () -> Void
     let onEditingEnded: () -> Void
@@ -170,10 +171,15 @@ struct AntigravityHubView: View {
     @State private var subMode: SubMode = .sessions
     @State private var draftPrompt: String = ""
     @State private var isThinkingExpanded: Bool = true
+    @State private var isConfirmingCliInstall: Bool = false
 
     var body: some View {
         VStack(spacing: 8) {
             subModeHeaderBar
+
+            if env.needsAnySetup || env.isInstallingCli || env.installErrorMessage != nil || env.installSucceededNotice != nil {
+                environmentSetupStrip
+            }
 
             switch subMode {
             case .sessions:
@@ -186,9 +192,12 @@ struct AntigravityHubView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            env.refreshStatus()
             monitor.checkHookStatus()
             monitor.refreshSelectedTranscript(force: true)
-            quota.refreshIfStale()
+            if env.isCliInstalled {
+                quota.refreshIfStale()
+            }
             consumePendingDraftIfNeeded()
         }
         .onChange(of: chat.pendingDraftPrompt) { _, _ in
@@ -201,6 +210,225 @@ struct AntigravityHubView: View {
             subMode = .quickChat
             draftPrompt = staged
             chat.pendingDraftPrompt = nil
+        }
+    }
+
+    // MARK: - Compact Environment Readiness & Consent CLI Auto-Install Banner
+    @ViewBuilder
+    private var environmentSetupStrip: some View {
+        if let notice = env.installSucceededNotice {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.24, green: 0.90, blue: 0.58))
+                Text(notice)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                Spacer()
+                Button(action: { env.openTerminalForAgyLogin() }) {
+                    Text("如未登录点此打开 agy")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 1.0))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(red: 0.18, green: 0.80, blue: 0.54).opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(red: 0.24, green: 0.88, blue: 0.58).opacity(0.32), lineWidth: 0.65)
+                    )
+            )
+        } else if env.isInstallingCli {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .scaleEffect(0.55)
+                    .frame(width: 14, height: 14)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("正在安装官方 agy CLI…")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(env.installStatusText.isEmpty ? "正在执行 antigravity.google/cli/install.sh" : env.installStatusText)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(action: { env.cancelCliInstall() }) {
+                    Text("取消")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(red: 1.0, green: 0.46, blue: 0.48))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color(red: 1.0, green: 0.30, blue: 0.36).opacity(0.18)))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(red: 0.30, green: 0.56, blue: 1.0).opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(red: 0.42, green: 0.72, blue: 1.0).opacity(0.32), lineWidth: 0.65)
+                    )
+            )
+        } else if isConfirmingCliInstall {
+            HStack(spacing: 8) {
+                Image(systemName: "terminal.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.45, green: 0.80, blue: 1.0))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("确认安装官方 agy CLI？")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("将执行官方脚本：curl -fsSL https://antigravity.google/cli/install.sh | bash")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.60))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button(action: { isConfirmingCliInstall = false }) {
+                    Text("取消")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: {
+                    isConfirmingCliInstall = false
+                    env.installCliWithUserConsent()
+                }) {
+                    Text("同意并安装")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(
+                                LinearGradient(
+                                    colors: [Color(red: 0.32, green: 0.62, blue: 1.0), Color(red: 0.24, green: 0.80, blue: 0.60)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(red: 0.24, green: 0.56, blue: 1.0).opacity(0.15))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(red: 0.42, green: 0.78, blue: 1.0).opacity(0.38), lineWidth: 0.7)
+                    )
+            )
+        } else {
+            let missingApp = !env.isAntigravityAppInstalled
+            let missingCli = !env.isCliInstalled
+            let bannerColor = missingApp
+                ? Color(red: 1.0, green: 0.72, blue: 0.22)
+                : (env.installErrorMessage != nil ? Color(red: 1.0, green: 0.38, blue: 0.40) : Color(red: 0.42, green: 0.78, blue: 1.0))
+
+            HStack(spacing: 8) {
+                Image(systemName: missingApp ? "exclamationmark.triangle.fill" : "terminal")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(bannerColor)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    if let err = env.installErrorMessage {
+                        Text(err)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color(red: 1.0, green: 0.74, blue: 0.74))
+                            .lineLimit(1)
+                    } else if missingApp && missingCli {
+                        Text("未检测到 Antigravity 客户端与 agy CLI")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("安装 Antigravity 后即可开启实时进度同步、快捷对话与模型额度监控")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
+                    } else if missingApp {
+                        Text("未检测到 Antigravity 桌面客户端")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("前往官网下载安装后，即可体验桌面端实时任务监控与刘海进度环")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
+                    } else {
+                        Text("未检测到官方 agy CLI")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Text("安装后即可在灵动岛直接使用「快捷对话」与「模型额度」查询")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.white.opacity(0.62))
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if missingApp {
+                    Button(action: { env.openAntigravityDownloadPage() }) {
+                        Text("下载 Antigravity")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule().fill(Color(red: 1.0, green: 0.76, blue: 0.24)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if missingCli {
+                    Button(action: { isConfirmingCliInstall = true }) {
+                        Text("安装 CLI")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8.5)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule().fill(Color(red: 0.30, green: 0.64, blue: 1.0).opacity(0.75))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button(action: { env.refreshStatus() }) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help("重新检测安装状态")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(bannerColor.opacity(0.12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(bannerColor.opacity(0.32), lineWidth: 0.65)
+                    )
+            )
         }
     }
 

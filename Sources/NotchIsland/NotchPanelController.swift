@@ -72,6 +72,8 @@ final class NotchPanelController: NSObject {
     let agyMonitor: AntigravityMonitor
     let agyChat: AntigravityChatService
     let agyQuota: AntigravityQuotaService
+    let agyEnv: AgyEnvironmentManager
+    let updater: AppUpdaterService
     let portMonitor: PortMonitor
     let systemEventsMonitor: SystemEventsMonitor
     let focusTimer: FocusTimerManager
@@ -137,6 +139,8 @@ final class NotchPanelController: NSObject {
         agyMonitor: AntigravityMonitor,
         agyChat: AntigravityChatService,
         agyQuota: AntigravityQuotaService,
+        agyEnv: AgyEnvironmentManager,
+        updater: AppUpdaterService,
         portMonitor: PortMonitor,
         systemEventsMonitor: SystemEventsMonitor,
         focusTimer: FocusTimerManager
@@ -173,6 +177,8 @@ final class NotchPanelController: NSObject {
         self.agyMonitor = agyMonitor
         self.agyChat = agyChat
         self.agyQuota = agyQuota
+        self.agyEnv = agyEnv
+        self.updater = updater
         self.portMonitor = portMonitor
         self.systemEventsMonitor = systemEventsMonitor
         self.focusTimer = focusTimer
@@ -273,6 +279,8 @@ final class NotchPanelController: NSObject {
         cancellables.removeAll()
         agyMonitor.stop()
         agyQuota.stop()
+        agyEnv.cancelCliInstall()
+        updater.stop()
         clipboardMonitor.stopMonitoring()
         focusTimer.stop()
         agyChat.stopGeneration()
@@ -290,7 +298,10 @@ final class NotchPanelController: NSObject {
         }
         agyMonitor.setLiveTranscriptActive(tab == .agy)
         if tab == .agy {
-            agyQuota.refreshIfStale()
+            agyEnv.refreshStatus()
+            if agyEnv.isCliInstalled {
+                agyQuota.refreshIfStale()
+            }
         }
         if state.mode != .expanded {
             expand()
@@ -324,7 +335,10 @@ final class NotchPanelController: NSObject {
         state.activeTab = tab
         agyMonitor.setLiveTranscriptActive(state.mode == .expanded && tab == .agy)
         if state.mode == .expanded && tab == .agy {
-            agyQuota.refreshIfStale()
+            agyEnv.refreshStatus()
+            if agyEnv.isCliInstalled {
+                agyQuota.refreshIfStale()
+            }
         }
         if tab != .notes && tab != .agy && tab != .clipboard {
             deactivateKeyboardFocus()
@@ -685,6 +699,8 @@ final class NotchPanelController: NSObject {
             agyMonitor: agyMonitor,
             agyChat: agyChat,
             agyQuota: agyQuota,
+            agyEnv: agyEnv,
+            updater: updater,
             portMonitor: portMonitor,
             focusTimer: focusTimer,
             onSelectTab: { [weak self] tab in self?.selectTab(tab) },
@@ -957,7 +973,10 @@ final class NotchPanelController: NSObject {
         metricsMonitor.setActive(true)
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
         if state.activeTab == .agy {
-            agyQuota.refreshIfStale()
+            agyEnv.refreshStatus()
+            if agyEnv.isCliInstalled {
+                agyQuota.refreshIfStale()
+            }
         }
 
         if !state.isShellVisible {

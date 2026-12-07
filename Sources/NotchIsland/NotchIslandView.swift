@@ -112,6 +112,8 @@ struct NotchIslandView: View {
     let agyMonitor: AntigravityMonitor
     let agyChat: AntigravityChatService
     let agyQuota: AntigravityQuotaService
+    let agyEnv: AgyEnvironmentManager
+    let updater: AppUpdaterService
     let portMonitor: PortMonitor
     let focusTimer: FocusTimerManager
 
@@ -303,6 +305,7 @@ struct NotchIslandView: View {
                 metrics: metrics,
                 agyMonitor: agyMonitor,
                 focusTimer: focusTimer,
+                updater: updater,
                 notchWidth: geo.notchWidth,
                 notchHeight: geo.notchHeight,
                 isPinned: state.isPinned,
@@ -320,6 +323,9 @@ struct NotchIslandView: View {
             )
             .padding(.top, 5)
             .padding(.bottom, 8)
+
+            // Compact inline update progress / error banner when actively updating
+            UpdateStatusInlineBanner(updater: updater)
 
             // Inline alert banner when an alert arrives while already expanded
             if let alert = state.activeAlert {
@@ -348,6 +354,7 @@ struct NotchIslandView: View {
                         monitor: agyMonitor,
                         chat: agyChat,
                         quota: agyQuota,
+                        env: agyEnv,
                         onEditingActivated: onTextEditingActivated,
                         onEditingEnded: onTextEditingEnded
                     )
@@ -645,6 +652,7 @@ private struct TopEarHeaderView: View {
     @ObservedObject var metrics: SystemMetricsMonitor
     @ObservedObject var agyMonitor: AntigravityMonitor
     @ObservedObject var focusTimer: FocusTimerManager
+    @ObservedObject var updater: AppUpdaterService
     let notchWidth: CGFloat
     let notchHeight: CGFloat
     let isPinned: Bool
@@ -724,6 +732,27 @@ private struct TopEarHeaderView: View {
                 .frame(width: notchWidth)
 
             HStack(spacing: 5) {
+                if let release = updater.availableRelease {
+                    Button(action: { updater.downloadAndInstall(release) }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 9, weight: .bold))
+                            Text("v\(release.version)")
+                                .font(.system(size: 9, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(Color(red: 0.24, green: 0.92, blue: 0.60))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(Color(red: 0.18, green: 0.80, blue: 0.54).opacity(0.18))
+                                .overlay(Capsule().stroke(Color(red: 0.26, green: 0.90, blue: 0.60).opacity(0.45), lineWidth: 0.6))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("发现新版本 v\(release.version)，点击立即下载并自动更新重启")
+                }
+
                 Button(action: { agyMonitor.soundEnabled.toggle() }) {
                     Image(systemName: agyMonitor.soundEnabled ? "bell.fill" : "bell.slash")
                         .font(.system(size: 9.5, weight: .semibold))
@@ -760,6 +789,90 @@ private struct TopEarHeaderView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: max(notchHeight, 34))
+    }
+}
+
+private struct UpdateStatusInlineBanner: View {
+    @ObservedObject var updater: AppUpdaterService
+
+    var body: some View {
+        switch updater.status {
+        case .downloading(let version, let progress):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .scaleEffect(0.5)
+                    .frame(width: 12, height: 12)
+                Text("正在下载 v\(version)…")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.90))
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule()
+                            .fill(Color(red: 0.26, green: 0.90, blue: 0.60))
+                            .frame(width: max(4, proxy.size.width * progress))
+                    }
+                }
+                .frame(height: 4.5)
+                Text("\(Int((progress * 100).rounded()))%")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Color(red: 0.28, green: 0.92, blue: 0.62))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(red: 0.18, green: 0.80, blue: 0.54).opacity(0.14))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color(red: 0.26, green: 0.88, blue: 0.60).opacity(0.32), lineWidth: 0.6))
+            )
+            .padding(.bottom, 7)
+
+        case .installing(let version):
+            HStack(spacing: 7) {
+                ProgressView()
+                    .scaleEffect(0.5)
+                    .frame(width: 12, height: 12)
+                Text("正在校验 SHA-256 并安装 v\(version)，稍后自动重启…")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.36, green: 0.92, blue: 0.66))
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(red: 0.18, green: 0.80, blue: 0.54).opacity(0.16))
+            )
+            .padding(.bottom, 7)
+
+        case .failed(let msg):
+            HStack(spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(red: 1.0, green: 0.42, blue: 0.44))
+                Text(msg)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+                Spacer()
+                Button(action: { updater.checkForUpdates(userInitiated: true) }) {
+                    Text("重试")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 1.0))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(red: 1.0, green: 0.32, blue: 0.36).opacity(0.13))
+            )
+            .padding(.bottom, 7)
+
+        default:
+            EmptyView()
+        }
     }
 }
 

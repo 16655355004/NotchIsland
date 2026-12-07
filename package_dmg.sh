@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="NotchIsland"
-VERSION="1.3.0"
+VERSION="1.4.0"
 APP_BUNDLE="${PROJECT_DIR}/${APP_NAME}.app"
 ICON_ICNS="${PROJECT_DIR}/Assets/AppIcon.icns"
 GUIDE_SCRIPT="${PROJECT_DIR}/scripts/generate_install_guide.swift"
@@ -11,6 +11,7 @@ GUIDE_FILENAME="首次打不开请点我（图文指南）.pdf"
 
 DMG_FINAL="${PROJECT_DIR}/${APP_NAME}-${VERSION}.dmg"
 ZIP_FINAL="${PROJECT_DIR}/${APP_NAME}-${VERSION}.zip"
+ZIP_SHA256="${ZIP_FINAL}.sha256"
 DMG_TMP_RW="${PROJECT_DIR}/.build/${APP_NAME}-rw.dmg"
 STAGING_DIR="${PROJECT_DIR}/.build/dmg_staging"
 ZIP_STAGE_ROOT="${PROJECT_DIR}/.build/zip_staging"
@@ -25,7 +26,7 @@ if [[ ! -d "${APP_BUNDLE}" ]]; then
 fi
 
 echo "Staging DMG & ZIP contents..."
-rm -rf "${STAGING_DIR}" "${ZIP_STAGE_ROOT}" "${DMG_TMP_RW}" "${DMG_FINAL}" "${ZIP_FINAL}"
+rm -rf "${STAGING_DIR}" "${ZIP_STAGE_ROOT}" "${DMG_TMP_RW}" "${DMG_FINAL}" "${ZIP_FINAL}" "${ZIP_SHA256}"
 mkdir -p "${STAGING_DIR}" "${ZIP_STAGE_FOLDER}"
 
 # Generate beginner-friendly vector PDF guide (never blocked by macOS Gatekeeper)
@@ -53,6 +54,7 @@ fi
 
 echo "Creating beginner-friendly ZIP archive..."
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "${ZIP_STAGE_FOLDER}" "${ZIP_FINAL}"
+(cd "${PROJECT_DIR}" && /usr/bin/shasum -a 256 "$(basename "${ZIP_FINAL}")" > "${ZIP_SHA256}")
 
 echo "Creating writable DMG..."
 hdiutil create \
@@ -97,4 +99,5 @@ echo "Verifying DMG integrity..."
 hdiutil verify "${DMG_FINAL}" >/dev/null
 
 echo "Packages ready:"
-ls -lh "${ZIP_FINAL}" "${DMG_FINAL}"
+ls -lh "${ZIP_FINAL}" "${ZIP_SHA256}" "${DMG_FINAL}"
+echo "SHA-256: $(cat "${ZIP_SHA256}")"
