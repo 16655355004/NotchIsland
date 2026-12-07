@@ -3,14 +3,20 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="NotchIsland"
-VERSION="1.1.0"
+VERSION="1.2.0"
 APP_BUNDLE="${PROJECT_DIR}/${APP_NAME}.app"
 ICON_ICNS="${PROJECT_DIR}/Assets/AppIcon.icns"
+GUIDE_SCRIPT="${PROJECT_DIR}/scripts/generate_install_guide.swift"
+GUIDE_FILENAME="首次打不开请点我（图文指南）.pdf"
+
 DMG_FINAL="${PROJECT_DIR}/${APP_NAME}-${VERSION}.dmg"
+ZIP_FINAL="${PROJECT_DIR}/${APP_NAME}-${VERSION}.zip"
 DMG_TMP_RW="${PROJECT_DIR}/.build/${APP_NAME}-rw.dmg"
 STAGING_DIR="${PROJECT_DIR}/.build/dmg_staging"
+ZIP_STAGE_ROOT="${PROJECT_DIR}/.build/zip_staging"
+ZIP_STAGE_FOLDER="${ZIP_STAGE_ROOT}/${APP_NAME}-${VERSION}"
 
-# 1. Build latest release .app with AppIcon.icns
+# 1. Build latest release .app with AppIcon.icns and bundled hook script
 "${PROJECT_DIR}/build_app.sh"
 
 if [[ ! -d "${APP_BUNDLE}" ]]; then
@@ -18,16 +24,35 @@ if [[ ! -d "${APP_BUNDLE}" ]]; then
     exit 1
 fi
 
-echo "Staging DMG contents..."
-rm -rf "${STAGING_DIR}" "${DMG_TMP_RW}" "${DMG_FINAL}"
-mkdir -p "${STAGING_DIR}"
+echo "Staging DMG & ZIP contents..."
+rm -rf "${STAGING_DIR}" "${ZIP_STAGE_ROOT}" "${DMG_TMP_RW}" "${DMG_FINAL}" "${ZIP_FINAL}"
+mkdir -p "${STAGING_DIR}" "${ZIP_STAGE_FOLDER}"
 
+# Generate beginner-friendly vector PDF guide (never blocked by macOS Gatekeeper)
+GUIDE_TMP="${PROJECT_DIR}/.build/${GUIDE_FILENAME}"
+if [[ -f "${GUIDE_SCRIPT}" ]]; then
+    swift "${GUIDE_SCRIPT}" "${GUIDE_TMP}" "${VERSION}"
+fi
+
+# Populate DMG staging folder
 cp -R "${APP_BUNDLE}" "${STAGING_DIR}/${APP_NAME}.app"
 ln -s /Applications "${STAGING_DIR}/Applications"
-
+if [[ -f "${GUIDE_TMP}" ]]; then
+    cp "${GUIDE_TMP}" "${STAGING_DIR}/${GUIDE_FILENAME}"
+fi
 if [[ -f "${ICON_ICNS}" ]]; then
     cp "${ICON_ICNS}" "${STAGING_DIR}/.VolumeIcon.icns"
 fi
+
+# Populate ZIP staging folder (recommended download — macOS never blocks unzipping)
+cp -R "${APP_BUNDLE}" "${ZIP_STAGE_FOLDER}/${APP_NAME}.app"
+ln -s /Applications "${ZIP_STAGE_FOLDER}/Applications"
+if [[ -f "${GUIDE_TMP}" ]]; then
+    cp "${GUIDE_TMP}" "${ZIP_STAGE_FOLDER}/${GUIDE_FILENAME}"
+fi
+
+echo "Creating beginner-friendly ZIP archive..."
+/usr/bin/ditto -c -k --sequesterRsrc --keepParent "${ZIP_STAGE_FOLDER}" "${ZIP_FINAL}"
 
 echo "Creating writable DMG..."
 hdiutil create \
@@ -66,10 +91,10 @@ hdiutil convert "${DMG_TMP_RW}" \
     -imagekey zlib-level=9 \
     -o "${DMG_FINAL}" >/dev/null
 
-rm -rf "${STAGING_DIR}" "${DMG_TMP_RW}"
+rm -rf "${STAGING_DIR}" "${ZIP_STAGE_ROOT}" "${DMG_TMP_RW}" "${GUIDE_TMP}"
 
 echo "Verifying DMG integrity..."
 hdiutil verify "${DMG_FINAL}" >/dev/null
 
-echo "DMG ready: ${DMG_FINAL}"
-ls -lh "${DMG_FINAL}"
+echo "Packages ready:"
+ls -lh "${ZIP_FINAL}" "${DMG_FINAL}"

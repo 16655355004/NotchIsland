@@ -218,12 +218,15 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
         session["startedAt"] = now
 
     elif event == "PreInvocation":
+        prev_status = session.get("status")
+        if prev_status in ("completed", "canceled", "error", "idle"):
+            session["steps"] = []
         session["status"] = "running"
         session["lastError"] = ""
         inv = payload.get("invocationNum")
         if isinstance(inv, int):
             session["invocationCount"] = inv
-        if not session.get("focus") or session.get("status") != "running":
+        if not session.get("focus") or prev_status != "running":
             session["focus"] = "正在思考与规划…"
 
     elif event == "PreToolUse":

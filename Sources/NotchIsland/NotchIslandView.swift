@@ -221,14 +221,14 @@ struct NotchIslandView: View {
                 .overlay(alignment: .top) {
                     if state.isShellVisible {
                         if state.mode == .liveActivity {
-                            let agyLive = agyMonitor.isActivelyWorking || agyChat.isStreaming || state.isPreviewingAgyLive
                             GoogleNotchLiveActivityView(
+                                agyMonitor: agyMonitor,
+                                agyChat: agyChat,
+                                focusTimer: focusTimer,
                                 notchWidth: geo.notchWidth,
                                 notchHeight: geo.notchHeight,
-                                isAgyActive: agyLive,
-                                isNeedsApproval: agyMonitor.overallState == .needsApproval,
-                                timerText: focusTimer.isActive ? focusTimer.formattedRemaining : nil,
-                                timerPaused: focusTimer.isPaused
+                                isPreviewing: state.isPreviewingAgyLive,
+                                previewStartedAt: state.previewLiveStartedAt
                             )
                             .frame(width: geo.liveActivityWidth, height: geo.liveActivityHeight, alignment: .top)
                         } else if state.mode != .expanded, let hud = state.activeSystemHUD {

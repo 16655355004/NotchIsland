@@ -40,6 +40,7 @@ final class IslandState: ObservableObject {
     @Published var activeSystemHUD: SystemHUDEvent?
     @Published var isExternalFileDragTargeted: Bool = false
     @Published var isPreviewingAgyLive: Bool = false
+    @Published var previewLiveStartedAt: Date?
     @Published var geometry: NotchGeometry
 
     var isExpanded: Bool { mode == .expanded }
@@ -363,6 +364,7 @@ final class NotchPanelController: NSObject {
     func previewGoogleLiveActivity() {
         previewLiveEndWorkItem?.cancel()
         isPreviewingLiveActivity = true
+        state.previewLiveStartedAt = Date()
         state.isPreviewingAgyLive = true
         if state.mode == .expanded || state.mode == .toast {
             state.isPinned = false
@@ -375,6 +377,7 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 self.isPreviewingLiveActivity = false
                 self.state.isPreviewingAgyLive = false
+                self.state.previewLiveStartedAt = nil
                 self.syncLiveActivityState()
             }
         }

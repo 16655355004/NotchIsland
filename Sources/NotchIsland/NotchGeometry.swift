@@ -23,7 +23,7 @@ struct NotchGeometry: Equatable {
     let expandedHeight: CGFloat = 392
 
     // Compact Live Activity Notch Ears dimensions (flanks physical camera notch while AGY or Focus Timer runs)
-    var liveActivityWidth: CGFloat { notchWidth + 116 }
+    var liveActivityWidth: CGFloat { notchWidth + 128 }
     var liveActivityHeight: CGFloat { max(notchHeight, 34) }
 
     // Compact Alert Toast Pill dimensions (pops smoothly out of the notch on AGY events)

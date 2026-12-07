@@ -8,6 +8,7 @@
 .swiftpm/
 Package.resolved
 
-# Packaged app & DMG artifacts (reproducible via ./build_app.sh and ./package_dmg.sh)
+# Packaged app, DMG & ZIP artifacts (reproducible via ./build_app.sh and ./package_dmg.sh)
 NotchIsland.app/
 *.dmg
+*.zip
