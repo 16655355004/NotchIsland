@@ -157,10 +157,12 @@ struct AntigravityHubView: View {
     enum SubMode: String, CaseIterable {
         case sessions = "实时会话"
         case quickChat = "快捷对话"
+        case quota = "模型额度"
     }
 
     @ObservedObject var monitor: AntigravityMonitor
     @ObservedObject var chat: AntigravityChatService
+    @ObservedObject var quota: AntigravityQuotaService
 
     let onEditingActivated: () -> Void
     let onEditingEnded: () -> Void
@@ -173,16 +175,20 @@ struct AntigravityHubView: View {
         VStack(spacing: 8) {
             subModeHeaderBar
 
-            if subMode == .sessions {
+            switch subMode {
+            case .sessions:
                 liveSessionViewer
-            } else {
+            case .quickChat:
                 quickChatSection
+            case .quota:
+                quotaOverviewSection
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             monitor.checkHookStatus()
             monitor.refreshSelectedTranscript(force: true)
+            quota.refreshIfStale()
             consumePendingDraftIfNeeded()
         }
         .onChange(of: chat.pendingDraftPrompt) { _, _ in
@@ -206,19 +212,33 @@ struct AntigravityHubView: View {
                     let selected = subMode == mode
                     Button(action: {
                         subMode = mode
-                        if mode == .sessions {
+                        if mode != .quickChat {
                             onEditingEnded()
+                        }
+                        if mode == .sessions {
                             monitor.refreshSelectedTranscript(force: true)
+                        } else if mode == .quota {
+                            quota.refreshIfStale()
                         }
                     }) {
                         HStack(spacing: 4) {
-                            Image(systemName: mode == .sessions ? "dot.radiowaves.left.and.right" : "bubble.left.and.sparkles")
+                            Image(systemName: iconForSubMode(mode))
                                 .font(.system(size: 9.5, weight: .semibold))
                             Text(mode.rawValue)
                                 .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                            if mode == .quota, let pct = quota.headlineRemainingPercent {
+                                Text("\(pct)%")
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(selected ? .white : quotaColor(percent: pct))
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 0.5)
+                                    .background(
+                                        Capsule().fill(selected ? Color.white.opacity(0.18) : quotaColor(percent: pct).opacity(0.16))
+                                    )
+                            }
                         }
                         .foregroundStyle(selected ? .white : .white.opacity(0.52))
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8.5)
                         .padding(.vertical, 4)
                         .background(
                             Capsule()
@@ -289,7 +309,7 @@ struct AntigravityHubView: View {
                     }
                     .buttonStyle(.plain)
                 }
-            } else {
+            } else if subMode == .quickChat {
                 HStack(spacing: 5) {
                     Menu {
                         if !chat.recentWorkspaces.isEmpty {
@@ -337,6 +357,35 @@ struct AntigravityHubView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Text(quota.isLoading ? "查询中…" : quota.relativeUpdatedText)
+                        .font(.system(size: 9.5, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.42))
+
+                    Button(action: { quota.refresh(force: true) }) {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 9, weight: .semibold))
+                                .rotationEffect(.degrees(quota.isLoading ? 360 : 0))
+                                .animation(
+                                    quota.isLoading
+                                        ? .linear(duration: 0.75).repeatForever(autoreverses: false)
+                                        : .default,
+                                    value: quota.isLoading
+                                )
+                            Text("刷新")
+                                .font(.system(size: 9.5, weight: .medium))
+                        }
+                        .foregroundStyle(.white.opacity(0.82))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(quota.isLoading)
+                    .help("通过官方 agy usage --json 立即刷新当前登录账号的额度")
                 }
             }
         }
@@ -794,6 +843,193 @@ struct AntigravityHubView: View {
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    // MARK: - SubMode 3: Official Compliant Model Quota (`agy usage --json`)
+    private var quotaOverviewSection: some View {
+        VStack(spacing: 8) {
+            if let error = quota.errorMessage, quota.groups.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Color(red: 1.0, green: 0.74, blue: 0.24))
+                    Text(error)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                    Button(action: { quota.refresh(force: true) }) {
+                        Text("重新查询")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color.white.opacity(0.035))
+                )
+            } else if quota.groups.isEmpty {
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                    Text("正在通过官方 agy usage --json 查询当前账号额度…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color.white.opacity(0.035))
+                )
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(quota.groups.prefix(2)) { group in
+                        quotaGroupCard(group)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            // Bottom compliance & multi-account sync hint bar
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(Color(red: 0.28, green: 0.88, blue: 0.60))
+
+                Text("官方 agy usage --json 只读查询 · 0 Token 消耗 · 切号后点右上角刷新即可同步")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(1)
+
+                Spacer()
+            }
+            .padding(.horizontal, 4)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func quotaGroupCard(_ group: AgyQuotaGroup) -> some View {
+        let isGemini = group.name.localizedCaseInsensitiveContains("gemini")
+        let cardAccent = isGemini
+            ? Color(red: 0.36, green: 0.72, blue: 1.0)
+            : Color(red: 0.72, green: 0.56, blue: 1.0)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: isGemini ? "sparkles" : "cpu")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(cardAccent)
+                Text(group.shortTitle)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.94))
+                Spacer()
+                if let fh = group.fiveHourBucket {
+                    Text("5h \(fh.remainingPercent)%")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(quotaColor(percent: fh.remainingPercent))
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(quotaColor(percent: fh.remainingPercent).opacity(0.16)))
+                }
+            }
+
+            VStack(spacing: 11) {
+                ForEach(group.orderedBuckets) { bucket in
+                    let barColor = quotaColor(percent: bucket.remainingPercent)
+                    VStack(alignment: .leading, spacing: 4.5) {
+                        HStack {
+                            Text(bucket.windowTitle)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.86))
+                            Spacer()
+                            Text("\(bucket.remainingPercent)%")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(barColor)
+                        }
+
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.09))
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [barColor.opacity(0.72), barColor],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(width: max(bucket.remainingPercent > 0 ? 5 : 0, proxy.size.width * min(max(bucket.remainingFraction, 0), 1)))
+                                    .animation(.easeOut(duration: 0.35), value: bucket.remainingFraction)
+                            }
+                        }
+                        .frame(height: 6)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(.white.opacity(0.36))
+                            Text(bucket.resetCountdownText)
+                                .font(.system(size: 9.5, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.48))
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.white.opacity(0.04))
+                    )
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if !group.descriptionText.isEmpty {
+                let cleanedModels = group.descriptionText
+                    .replacingOccurrences(of: "Models within this group: ", with: "")
+                Text(cleanedModels)
+                    .font(.system(size: 9))
+                    .foregroundStyle(.white.opacity(0.38))
+                    .lineLimit(2)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [cardAccent.opacity(0.10), Color.white.opacity(0.04)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .stroke(cardAccent.opacity(0.24), lineWidth: 0.7)
+                )
+        )
+    }
+
+    private func iconForSubMode(_ mode: SubMode) -> String {
+        switch mode {
+        case .sessions: return "dot.radiowaves.left.and.right"
+        case .quickChat: return "bubble.left.and.sparkles"
+        case .quota: return "gauge.with.dots.needle.67percent"
+        }
+    }
+
+    private func quotaColor(percent: Int) -> Color {
+        if percent >= 50 { return Color(red: 0.24, green: 0.88, blue: 0.58) }
+        if percent >= 20 { return Color(red: 1.0, green: 0.74, blue: 0.22) }
+        return Color(red: 1.0, green: 0.36, blue: 0.40)
     }
 
     private func quickChip(_ text: String) -> some View {

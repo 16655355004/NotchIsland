@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let notesStore = NotesStore()
     private let agyMonitor = AntigravityMonitor()
     private let agyChat = AntigravityChatService()
+    private let agyQuota = AntigravityQuotaService()
     private let portMonitor = PortMonitor()
     private let systemEventsMonitor = SystemEventsMonitor()
     private let focusTimer = FocusTimerManager()
@@ -47,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             notesStore: notesStore,
             agyMonitor: agyMonitor,
             agyChat: agyChat,
+            agyQuota: agyQuota,
             portMonitor: portMonitor,
             systemEventsMonitor: systemEventsMonitor,
             focusTimer: focusTimer

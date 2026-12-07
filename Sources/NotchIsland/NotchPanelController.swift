@@ -71,6 +71,7 @@ final class NotchPanelController: NSObject {
     let notesStore: NotesStore
     let agyMonitor: AntigravityMonitor
     let agyChat: AntigravityChatService
+    let agyQuota: AntigravityQuotaService
     let portMonitor: PortMonitor
     let systemEventsMonitor: SystemEventsMonitor
     let focusTimer: FocusTimerManager
@@ -135,6 +136,7 @@ final class NotchPanelController: NSObject {
         notesStore: NotesStore,
         agyMonitor: AntigravityMonitor,
         agyChat: AntigravityChatService,
+        agyQuota: AntigravityQuotaService,
         portMonitor: PortMonitor,
         systemEventsMonitor: SystemEventsMonitor,
         focusTimer: FocusTimerManager
@@ -170,6 +172,7 @@ final class NotchPanelController: NSObject {
         self.notesStore = notesStore
         self.agyMonitor = agyMonitor
         self.agyChat = agyChat
+        self.agyQuota = agyQuota
         self.portMonitor = portMonitor
         self.systemEventsMonitor = systemEventsMonitor
         self.focusTimer = focusTimer
@@ -177,9 +180,11 @@ final class NotchPanelController: NSObject {
         super.init()
 
         agyMonitor.onNewAlert = { [weak self] alert in
+            self?.agyQuota.markStale()
             self?.presentAlert(alert)
         }
         agyChat.onChatEventAlert = { [weak self] alert in
+            self?.agyQuota.markStale()
             self?.presentAlert(alert)
         }
         systemEventsMonitor.onSystemEvent = { [weak self] event in
@@ -267,6 +272,7 @@ final class NotchPanelController: NSObject {
         previewLiveEndWorkItem?.cancel()
         cancellables.removeAll()
         agyMonitor.stop()
+        agyQuota.stop()
         clipboardMonitor.stopMonitoring()
         focusTimer.stop()
         agyChat.stopGeneration()
@@ -283,6 +289,9 @@ final class NotchPanelController: NSObject {
             state.isPinned = true
         }
         agyMonitor.setLiveTranscriptActive(tab == .agy)
+        if tab == .agy {
+            agyQuota.refreshIfStale()
+        }
         if state.mode != .expanded {
             expand()
         }
@@ -314,6 +323,9 @@ final class NotchPanelController: NSObject {
     func selectTab(_ tab: IslandTab) {
         state.activeTab = tab
         agyMonitor.setLiveTranscriptActive(state.mode == .expanded && tab == .agy)
+        if state.mode == .expanded && tab == .agy {
+            agyQuota.refreshIfStale()
+        }
         if tab != .notes && tab != .agy && tab != .clipboard {
             deactivateKeyboardFocus()
         }
@@ -672,6 +684,7 @@ final class NotchPanelController: NSObject {
             notes: notesStore,
             agyMonitor: agyMonitor,
             agyChat: agyChat,
+            agyQuota: agyQuota,
             portMonitor: portMonitor,
             focusTimer: focusTimer,
             onSelectTab: { [weak self] tab in self?.selectTab(tab) },
@@ -943,6 +956,9 @@ final class NotchPanelController: NSObject {
         panel?.ignoresMouseEvents = false
         metricsMonitor.setActive(true)
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
+        if state.activeTab == .agy {
+            agyQuota.refreshIfStale()
+        }
 
         if !state.isShellVisible {
             var transaction = Transaction()

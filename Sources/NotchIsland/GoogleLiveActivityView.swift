@@ -175,12 +175,12 @@ struct AgyProgressRingView: View {
         .frame(width: 24, height: 24)
     }
 
-    // MARK: - Mode 2: Determinate Step Progress Circle + Step Counter (e.g. 2/5)
+    // MARK: - Mode 2: Determinate Step Progress Circle with step counter nested cleanly inside (e.g. 2/5)
     private var stepProgressRing: some View {
         let t = phase.truncatingRemainder(dividingBy: 3600.0)
         let clampedTotal = max(1, totalSteps)
         let clampedDone = min(max(0, doneSteps), clampedTotal)
-        let ringSize: CGFloat = 19
+        let ringSize: CGFloat = 21
 
         // Smooth visual progress: completed steps + animated breathing fill on the active step
         let rawProgress: Double = {
@@ -196,79 +196,77 @@ struct AgyProgressRingView: View {
         let tipY = sin(tipAngle) * radius
         let spinDeg = (t * 110.0).truncatingRemainder(dividingBy: 360.0)
         let glowBreath = 0.45 + 0.30 * (0.5 + 0.5 * sin(t * 3.4))
-
-        // Subtle orbiting radar pulse traveling around the track so the ring always feels alive
         let orbitDeg = (t * 210.0).truncatingRemainder(dividingBy: 360.0)
 
-        return HStack(spacing: 4.5) {
-            ZStack {
-                // Soft luminous rotating outer aura
+        return ZStack {
+            // Soft luminous rotating outer aura
+            Circle()
+                .trim(from: 0, to: rawProgress)
+                .stroke(
+                    AngularGradient(
+                        colors: [gBlue, gGreen, gYellow, gRed, gBlue],
+                        center: .center,
+                        startAngle: .degrees(0),
+                        endAngle: .degrees(360)
+                    ),
+                    style: StrokeStyle(lineWidth: 3.8, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .blur(radius: 2.5)
+                .opacity(glowBreath)
+
+            // Dark translucent track
+            Circle()
+                .stroke(Color.white.opacity(0.15), lineWidth: 2.0)
+
+            // Subtle rotating shimmer highlight gliding along the track
+            Circle()
+                .trim(from: 0, to: 0.22)
+                .stroke(
+                    LinearGradient(
+                        colors: [.clear, Color.white.opacity(0.45), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    style: StrokeStyle(lineWidth: 2.0, lineCap: .round)
+                )
+                .rotationEffect(.degrees(orbitDeg - 90))
+
+            // Crisp 4-color active progress arc
+            AngularGradient(
+                colors: [gBlue, gGreen, gYellow, gRed, gBlue],
+                center: .center
+            )
+            .rotationEffect(.degrees(spinDeg))
+            .mask(
                 Circle()
                     .trim(from: 0, to: rawProgress)
-                    .stroke(
-                        AngularGradient(
-                            colors: [gBlue, gGreen, gYellow, gRed, gBlue],
-                            center: .center,
-                            startAngle: .degrees(0),
-                            endAngle: .degrees(360)
-                        ),
-                        style: StrokeStyle(lineWidth: 4.2, lineCap: .round)
-                    )
+                    .stroke(style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .blur(radius: 2.8)
-                    .opacity(glowBreath)
+            )
 
-                // Dark translucent track
-                Circle()
-                    .stroke(Color.white.opacity(0.15), lineWidth: 2.3)
+            // Bright orbiting light spark riding at the progress tip
+            Circle()
+                .fill(Color.white)
+                .frame(width: 3.2, height: 3.2)
+                .shadow(color: gBlue.opacity(0.95), radius: 2.8)
+                .offset(x: tipX, y: tipY)
 
-                // Subtle rotating shimmer highlight gliding along the track
-                Circle()
-                    .trim(from: 0, to: 0.22)
-                    .stroke(
-                        LinearGradient(
-                            colors: [.clear, Color.white.opacity(0.45), .clear],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(orbitDeg - 90))
-
-                // Crisp 4-color active progress arc (color spectrum smoothly rotates inside the arc)
-                AngularGradient(
-                    colors: [gBlue, gGreen, gYellow, gRed, gBlue],
-                    center: .center
-                )
-                .rotationEffect(.degrees(spinDeg))
-                .mask(
-                    Circle()
-                        .trim(from: 0, to: rawProgress)
-                        .stroke(style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                )
-
-                // Bright orbiting light spark riding at the progress tip
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 3.6, height: 3.6)
-                    .shadow(color: gBlue.opacity(0.95), radius: 3.2)
-                    .offset(x: tipX, y: tipY)
-            }
-            .frame(width: ringSize, height: ringSize)
-
+            // Compact step counter inside the hollow ring
             Text("\(clampedDone)/\(clampedTotal)")
-                .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.92))
+                .font(.system(size: 7.5, weight: .heavy, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.94))
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.65)
+                .frame(width: ringSize - 5)
         }
+        .frame(width: ringSize, height: ringSize)
     }
 
-    // MARK: - Mode 3: Indeterminate Luminous Orbiting Comet Circle (when no steps are defined)
+    // MARK: - Mode 3: Indeterminate Hollow Luminous Orbiting Comet Circle (no center dot)
     private var indeterminateProgressRing: some View {
         let t = phase.truncatingRemainder(dividingBy: 3600.0)
-        let ringSize: CGFloat = 21
+        let ringSize: CGFloat = 18
         let radius = ringSize / 2.0
         // Smooth breathing arc length (28% -> 64%) while continuously orbiting
         let arcSpan = 0.46 + 0.18 * sin(t * 2.3)
@@ -278,7 +276,6 @@ struct AgyProgressRingView: View {
         let tipX = cos(tipAngle) * radius
         let tipY = sin(tipAngle) * radius
         let auraBreath = 0.40 + 0.26 * (0.5 + 0.5 * sin(t * 3.0))
-        let coreScale = 0.76 + 0.30 * (0.5 + 0.5 * sin(t * 3.8))
 
         return ZStack {
             // Soft luminous ambient glow ring
@@ -290,15 +287,15 @@ struct AgyProgressRingView: View {
             .mask(
                 Circle()
                     .trim(from: 0, to: arcSpan)
-                    .stroke(style: StrokeStyle(lineWidth: 4.8, lineCap: .round))
+                    .stroke(style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
                     .rotationEffect(.degrees(orbitDeg - 90))
             )
-            .blur(radius: 3.2)
+            .blur(radius: 2.8)
             .opacity(auraBreath)
 
             // Subtle translucent circular track
             Circle()
-                .stroke(Color.white.opacity(0.14), lineWidth: 2.2)
+                .stroke(Color.white.opacity(0.14), lineWidth: 2.0)
 
             // Crisp 4-color comet progress arc (fades smoothly at tail, vivid at head)
             Circle()
@@ -315,29 +312,16 @@ struct AgyProgressRingView: View {
                         ]),
                         center: .center
                     ),
-                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
+                    style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
                 )
                 .rotationEffect(.degrees(orbitDeg - 90))
 
             // Glowing white-hot comet head riding on the leading tip
             Circle()
                 .fill(Color.white)
-                .frame(width: 3.8, height: 3.8)
-                .shadow(color: gBlue.opacity(0.95), radius: 3.4)
+                .frame(width: 3.4, height: 3.4)
+                .shadow(color: gBlue.opacity(0.95), radius: 3.0)
                 .offset(x: tipX, y: tipY)
-
-            // Breathing luminous inner core dot
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [Color.white.opacity(0.90), gBlue.opacity(0.45), .clear],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: 4.5
-                    )
-                )
-                .frame(width: 6.5, height: 6.5)
-                .scaleEffect(coreScale)
         }
         .frame(width: ringSize, height: ringSize)
     }
@@ -402,7 +386,7 @@ struct GoogleNotchLiveActivityView: View {
                 // Left ear: 4-color Gemini sparkle logo (if AGY active) OR glowing timer icon
                 HStack {
                     if agyActive {
-                        GeminiSparkleLogoView(phase: phase, size: 17, animated: true)
+                        GeminiSparkleLogoView(phase: phase, size: 15.5, animated: true)
                     } else {
                         Image(systemName: focusTimer.isPaused ? "pause.circle.fill" : "timer")
                             .font(.system(size: 13.5, weight: .semibold))
@@ -411,13 +395,13 @@ struct GoogleNotchLiveActivityView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.leading, 8)
+                .padding(.leading, 6)
 
                 // Center physical notch cutout
                 Spacer()
                     .frame(width: notchWidth)
 
-                // Right ear: Luminous Circular Progress Ring (steps if available, else comet progress ring) OR Focus Timer countdown
+                // Right ear: Ultra-compact Hollow Circular Progress Ring OR Focus Timer countdown
                 HStack {
                     if agyActive {
                         AgyProgressRingView(
@@ -434,7 +418,7 @@ struct GoogleNotchLiveActivityView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.trailing, 8)
+                .padding(.trailing, 6)
             }
             .frame(height: max(notchHeight, 34))
         }

@@ -111,6 +111,7 @@ struct NotchIslandView: View {
     let notes: NotesStore
     let agyMonitor: AntigravityMonitor
     let agyChat: AntigravityChatService
+    let agyQuota: AntigravityQuotaService
     let portMonitor: PortMonitor
     let focusTimer: FocusTimerManager
 
@@ -127,10 +128,18 @@ struct NotchIslandView: View {
 
     private var geo: NotchGeometry { state.geometry }
 
+    private var isAgyLiveActive: Bool {
+        agyMonitor.isActivelyWorking || agyChat.isStreaming || state.isPreviewingAgyLive
+    }
+
+    private var currentLiveActivityWidth: CGFloat {
+        isAgyLiveActive ? geo.liveActivityWidth : geo.liveActivityTimerWidth
+    }
+
     private var currentWidth: CGFloat {
         switch state.mode {
         case .collapsed: return geo.notchWidth
-        case .liveActivity: return geo.liveActivityWidth
+        case .liveActivity: return currentLiveActivityWidth
         case .systemHUD: return geo.systemHUDWidth
         case .toast: return geo.toastWidth
         case .expanded: return geo.expandedWidth
@@ -152,7 +161,7 @@ struct NotchIslandView: View {
         case .collapsed:
             return DynamicNotchShape(topShoulderRadius: 4, bottomCornerRadius: 8)
         case .liveActivity:
-            return DynamicNotchShape(topShoulderRadius: 9, bottomCornerRadius: 12)
+            return DynamicNotchShape(topShoulderRadius: 8, bottomCornerRadius: 11)
         case .systemHUD:
             return DynamicNotchShape(topShoulderRadius: 12, bottomCornerRadius: 21)
         case .toast:
@@ -167,7 +176,7 @@ struct NotchIslandView: View {
         case .collapsed:
             return DynamicNotchBorderShape(topShoulderRadius: 4, bottomCornerRadius: 8)
         case .liveActivity:
-            return DynamicNotchBorderShape(topShoulderRadius: 9, bottomCornerRadius: 12)
+            return DynamicNotchBorderShape(topShoulderRadius: 8, bottomCornerRadius: 11)
         case .systemHUD:
             return DynamicNotchBorderShape(topShoulderRadius: 12, bottomCornerRadius: 21)
         case .toast:
@@ -230,7 +239,7 @@ struct NotchIslandView: View {
                                 isPreviewing: state.isPreviewingAgyLive,
                                 previewStartedAt: state.previewLiveStartedAt
                             )
-                            .frame(width: geo.liveActivityWidth, height: geo.liveActivityHeight, alignment: .top)
+                            .frame(width: currentLiveActivityWidth, height: geo.liveActivityHeight, alignment: .top)
                         } else if state.mode != .expanded, let hud = state.activeSystemHUD {
                             SystemEventHUDView(
                                 event: hud,
@@ -338,6 +347,7 @@ struct NotchIslandView: View {
                     AntigravityHubView(
                         monitor: agyMonitor,
                         chat: agyChat,
+                        quota: agyQuota,
                         onEditingActivated: onTextEditingActivated,
                         onEditingEnded: onTextEditingEnded
                     )
