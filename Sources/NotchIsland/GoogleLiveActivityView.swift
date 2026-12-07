@@ -150,20 +150,30 @@ struct GoogleWaveBarsView: View {
     }
 }
 
-/// Compact Live Activity Notch Ears flanking the physical MacBook camera notch while Antigravity is working.
+/// Compact Live Activity Notch Ears flanking the physical MacBook camera notch while Antigravity or Focus Timer is active.
 struct GoogleNotchLiveActivityView: View {
     let notchWidth: CGFloat
     let notchHeight: CGFloat
+    let isAgyActive: Bool
     let isNeedsApproval: Bool
+    let timerText: String?
+    let timerPaused: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+        TimelineView(.animation(minimumInterval: isAgyActive ? (1.0 / 30.0) : 0.5)) { context in
             let phase = context.date.timeIntervalSinceReferenceDate
 
             HStack(spacing: 0) {
-                // Left ear: 4-color Gemini sparkle logo
+                // Left ear: 4-color Gemini sparkle logo (if AGY active) OR glowing timer icon
                 HStack {
-                    GeminiSparkleLogoView(phase: phase, size: 17, animated: true)
+                    if isAgyActive {
+                        GeminiSparkleLogoView(phase: phase, size: 17, animated: true)
+                    } else {
+                        Image(systemName: timerPaused ? "pause.circle.fill" : "timer")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(timerPaused ? Color(red: 1.0, green: 0.76, blue: 0.25) : Color(red: 0.34, green: 0.86, blue: 1.0))
+                            .shadow(color: (timerPaused ? Color(red: 1.0, green: 0.76, blue: 0.25) : Color(red: 0.34, green: 0.86, blue: 1.0)).opacity(0.6), radius: 3)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.leading, 10)
@@ -172,9 +182,15 @@ struct GoogleNotchLiveActivityView: View {
                 Spacer()
                     .frame(width: notchWidth)
 
-                // Right ear: 4-color Google live wave bars (or amber approval pulse)
+                // Right ear: AGY live wave bars OR Focus Timer live MM:SS countdown
                 HStack {
-                    GoogleWaveBarsView(phase: phase, isNeedsApproval: isNeedsApproval)
+                    if isAgyActive {
+                        GoogleWaveBarsView(phase: phase, isNeedsApproval: isNeedsApproval)
+                    } else if let timerText {
+                        Text(timerText)
+                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(timerPaused ? Color(red: 1.0, green: 0.78, blue: 0.32) : Color.white.opacity(0.92))
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.trailing, 10)

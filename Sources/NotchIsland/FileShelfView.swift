@@ -137,12 +137,12 @@ struct FileShelfView: View {
     var body: some View {
         VStack(spacing: 8) {
             // Header bar
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 HStack(spacing: 5) {
                     Image(systemName: "tray.and.arrow.down.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color(red: 0.38, green: 0.76, blue: 1.0))
-                    Text("文件临时中转站")
+                    Text("文件中转站")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
                     Text("\(store.items.count)")
@@ -153,35 +153,84 @@ struct FileShelfView: View {
                         .background(Capsule().fill(Color.white.opacity(0.08)))
                 }
 
+                if let banner = store.statusBanner {
+                    Text(banner)
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Color(red: 0.28, green: 0.90, blue: 0.60))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
                 Spacer()
 
+                Button(action: { store.grabLatestScreenshot() }) {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("最新截图")
+                            .font(.system(size: 9.5, weight: .medium))
+                    }
+                    .foregroundStyle(.white.opacity(0.76))
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help("抓取桌面/截图目录中最新一张图片到中转站")
+
                 if store.items.count > 1 {
+                    Button(action: { store.archiveAllToZip() }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.zipper")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(store.isArchiving ? "打包中" : "打包ZIP")
+                                .font(.system(size: 9.5, weight: .medium))
+                        }
+                        .foregroundStyle(.white.opacity(0.76))
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isArchiving)
+                    .help("将中转站全部文件打包为 ZIP 以便一次拖出")
+
                     NativeFileDragHandle(
                         urls: store.items.map(\.url),
                         onDragStarted: { onDragOutStateChanged(true) },
                         onDragEnded: { onDragOutStateChanged(false) }
                     ) {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3.5) {
                             Image(systemName: "hand.draw")
                                 .font(.system(size: 9.5, weight: .semibold))
                             Text("拖出全部")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 9.5, weight: .semibold))
                         }
                         .foregroundStyle(Color(red: 0.45, green: 0.80, blue: 1.0))
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7.5)
                         .padding(.vertical, 3)
                         .background(
                             Capsule()
                                 .fill(Color(red: 0.35, green: 0.72, blue: 1.0).opacity(0.16))
                         )
                     }
-                    .frame(width: 72, height: 20)
+                    .frame(width: 68, height: 20)
                 }
 
                 if !store.items.isEmpty {
+                    Button(action: { store.shareViaAirDrop(store.items.map(\.url)) }) {
+                        Image(systemName: "airplayaudio")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.42, green: 0.80, blue: 1.0))
+                            .frame(width: 21, height: 21)
+                            .background(Circle().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("通过 AirDrop 分享全部文件")
+
                     Button(action: { store.clearAll() }) {
                         Text("清空")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.white.opacity(0.48))
                     }
                     .buttonStyle(.plain)
@@ -233,6 +282,7 @@ struct FileShelfView: View {
                                         },
                                         onDragStarted: { onDragOutStateChanged(true) },
                                         onDragEnded: { onDragOutStateChanged(false) },
+                                        onAirDrop: { store.shareViaAirDrop([item.url]) },
                                         onReveal: { store.revealInFinder(item) },
                                         onRemove: { store.remove(item) }
                                     )
@@ -297,6 +347,7 @@ private struct ShelfFileRow: View {
     let onHoverChanged: (Bool) -> Void
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
+    let onAirDrop: () -> Void
     let onReveal: () -> Void
     let onRemove: () -> Void
 
@@ -334,6 +385,16 @@ private struct ShelfFileRow: View {
 
             // Fixed-width action slot (zero layout shift on hover)
             HStack(spacing: 4) {
+                Button(action: onAirDrop) {
+                    Image(systemName: "airplayaudio")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.42, green: 0.80, blue: 1.0))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .help("隔空投送 AirDrop")
+
                 Button(action: onReveal) {
                     Image(systemName: "folder")
                         .font(.system(size: 9.5, weight: .semibold))

@@ -1,6 +1,6 @@
 import AppKit
-import Foundation
 import Combine
+import Foundation
 
 struct ShelfFileItem: Identifiable, Equatable {
     let id: UUID
@@ -30,15 +30,18 @@ struct ShelfFileItem: Identifiable, Equatable {
 @MainActor
 final class FileShelfStore: ObservableObject {
     @Published private(set) var items: [ShelfFileItem] = []
+    @Published private(set) var statusBanner: String?
+    @Published private(set) var isArchiving: Bool = false
 
     private let maxItems = 20
     private let storageKey = "com.dwh.NotchIsland.shelfPaths"
+    private var clearBannerTask: Task<Void, Never>?
 
     init() {
         loadSavedItems()
     }
 
-    func addFiles(_ urls: [URL]) {
+    func addFiles(_ urls: [URL], announce: String? = nil) {
         var addedAny = false
         for rawURL in urls {
             let url = rawURL.standardizedFileURL
@@ -55,6 +58,9 @@ final class FileShelfStore: ObservableObject {
         }
         if addedAny {
             saveItems()
+            if let announce {
+                showBanner(announce)
+            }
         }
     }
 
@@ -85,6 +91,140 @@ final class FileShelfStore: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(item.url.path, forType: .string)
+        showBanner("已复制文件路径")
+    }
+
+    /// Share one or multiple shelf files via native macOS AirDrop
+    func shareViaAirDrop(_ urls: [URL]) {
+        let valid = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !valid.isEmpty else {
+            showBanner("没有可隔空投送的有效文件")
+            return
+        }
+        guard let service = NSSharingService(named: .sendViaAirDrop) else {
+            showBanner("当前环境不可用隔空投送")
+            return
+        }
+        service.perform(withItems: valid)
+    }
+
+    /// Grabs the most recent screenshot from macOS's configured screenshot folder (or Desktop)
+    func grabLatestScreenshot() {
+        let folderURL = resolveScreenshotDirectory()
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic", "tiff", "webp"]
+
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            showBanner("无法读取截图目录")
+            return
+        }
+
+        let candidates: [(URL, Date)] = contents.compactMap { url in
+            let ext = url.pathExtension.lowercased()
+            guard imageExts.contains(ext) else { return nil }
+            guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
+                  vals.isRegularFile == true,
+                  let modDate = vals.contentModificationDate else {
+                return nil
+            }
+            return (url, modDate)
+        }
+
+        guard let newest = candidates.max(by: { $0.1 < $1.1 }) else {
+            showBanner("未在桌面或截图目录找到图片")
+            return
+        }
+
+        addFiles([newest.0], announce: "已抓取：\(newest.0.lastPathComponent)")
+    }
+
+    /// Packages all current shelf files into a single ZIP archive and pins it at the top of the shelf
+    func archiveAllToZip() {
+        guard !isArchiving else { return }
+        let validURLs = items.map(\.url).filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !validURLs.isEmpty else { return }
+
+        isArchiving = true
+        showBanner("正在打包 ZIP…")
+
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HHmmss"
+            let stamp = formatter.string(from: Date())
+
+            let baseTmp = fm.temporaryDirectory.appendingPathComponent("NotchIslandArchives", isDirectory: true)
+            let stageDir = baseTmp.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
+            let zipURL = baseTmp.appendingPathComponent("NotchIsland-\(stamp).zip")
+
+            do {
+                try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                for url in validURLs {
+                    var dest = stageDir.appendingPathComponent(url.lastPathComponent)
+                    var counter = 2
+                    while fm.fileExists(atPath: dest.path) {
+                        let stem = url.deletingPathExtension().lastPathComponent
+                        let ext = url.pathExtension
+                        let newName = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
+                        dest = stageDir.appendingPathComponent(newName)
+                        counter += 1
+                    }
+                    try fm.copyItem(at: url, to: dest)
+                }
+
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                proc.arguments = ["-c", "-k", "--sequesterRsrc", stageDir.path, zipURL.path]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                try proc.run()
+                proc.waitUntilExit()
+                try? fm.removeItem(at: stageDir)
+
+                let ok = proc.terminationStatus == 0 && fm.fileExists(atPath: zipURL.path)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isArchiving = false
+                    if ok {
+                        self.addFiles([zipURL], announce: "已打包：\(zipURL.lastPathComponent)")
+                    } else {
+                        self.showBanner("ZIP 打包失败")
+                    }
+                }
+            } catch {
+                try? fm.removeItem(at: stageDir)
+                await MainActor.run { [weak self] in
+                    self?.isArchiving = false
+                    self?.showBanner("ZIP 打包失败")
+                }
+            }
+        }
+    }
+
+    private func resolveScreenshotDirectory() -> URL {
+        if let custom = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location"),
+           !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded, isDirectory: true)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                return url
+            }
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+    }
+
+    private func showBanner(_ text: String) {
+        statusBanner = text
+        clearBannerTask?.cancel()
+        clearBannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            self?.statusBanner = nil
+        }
     }
 
     private func loadSavedItems() {

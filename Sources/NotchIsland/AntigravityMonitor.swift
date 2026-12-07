@@ -173,6 +173,8 @@ final class AntigravityMonitor: ObservableObject {
     @Published var selectedSessionID: String?
     @Published private(set) var activeTranscript: AgyTranscriptSnapshot?
     @Published private(set) var copiedEntryID: String?
+    @Published private(set) var isHookConfigured: Bool = false
+    @Published private(set) var hookStatusMessage: String?
     @Published var soundEnabled: Bool {
         didSet {
             UserDefaults.standard.set(soundEnabled, forKey: soundKey)
@@ -182,6 +184,7 @@ final class AntigravityMonitor: ObservableObject {
     var onNewAlert: ((AgyAlertEvent) -> Void)?
 
     private let soundKey = "com.dwh.NotchIsland.alertSoundEnabled"
+    private let appSupportDir: URL
     private let stateURL: URL
     private var lastModifiedDate: Date?
     private var lastDeliveredAlertID: String?
@@ -193,6 +196,7 @@ final class AntigravityMonitor: ObservableObject {
     private var dirSource: DispatchSourceFileSystemObject?
     private var dirFD: Int32 = -1
     private var copiedClearTask: Task<Void, Never>?
+    private var hookMsgClearTask: Task<Void, Never>?
 
     init() {
         if UserDefaults.standard.object(forKey: soundKey) == nil {
@@ -204,10 +208,21 @@ final class AntigravityMonitor: ObservableObject {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let dir = appSupport.appendingPathComponent("NotchIsland", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.appSupportDir = dir
         self.stateURL = dir.appendingPathComponent("agy_status.json")
 
         reloadIfNeeded(suppressAlerts: true)
+        checkHookStatus()
         startWatching(directoryURL: dir)
+    }
+
+    func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        transcriptPollTimer?.invalidate()
+        transcriptPollTimer = nil
+        dirSource?.cancel()
+        dirSource = nil
     }
 
     deinit {
@@ -356,13 +371,109 @@ final class AntigravityMonitor: ObservableObject {
             dirSource = source
         }
 
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        // Fallback safety poll at 2.5s (primary updates arrive immediately via DispatchSource)
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.reloadIfNeeded(suppressAlerts: false)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
+    }
+
+    // MARK: - One-Click Official Antigravity Hook Installer & Health Check
+    func checkHookStatus() {
+        let hooksURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/config/hooks.json")
+        guard let data = try? Data(contentsOf: hooksURL),
+              let text = String(data: data, encoding: .utf8) else {
+            isHookConfigured = false
+            return
+        }
+        isHookConfigured = text.contains("agy_status_hook.py")
+    }
+
+    func installHook() {
+        let fm = FileManager.default
+        let sourceCandidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent("agy_status_hook.py"),
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("hooks/agy_status_hook.py")
+        ]
+
+        guard let sourceScript = sourceCandidates.compactMap({ $0 }).first(where: { fm.fileExists(atPath: $0.path) }) else {
+            showHookMessage("未找到内置 Hook 脚本 agy_status_hook.py")
+            return
+        }
+
+        // Copy hook script into stable Application Support path so moving the .app never breaks hooks
+        let installedScriptURL = appSupportDir.appendingPathComponent("agy_status_hook.py")
+        do {
+            if fm.fileExists(atPath: installedScriptURL.path) {
+                try fm.removeItem(at: installedScriptURL)
+            }
+            try fm.copyItem(at: sourceScript, to: installedScriptURL)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installedScriptURL.path)
+        } catch {
+            showHookMessage("复制 Hook 脚本失败：\(error.localizedDescription)")
+            return
+        }
+
+        let configDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/config", isDirectory: true)
+        let hooksURL = configDir.appendingPathComponent("hooks.json")
+
+        do {
+            try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+            var root: [String: Any] = [:]
+            if let existingData = try? Data(contentsOf: hooksURL),
+               let existingObj = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                root = existingObj
+            }
+
+            var hooksDict = (root["hooks"] as? [String: Any]) ?? [:]
+            let events = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "PostInvocation", "Stop"]
+            let scriptPath = installedScriptURL.path
+
+            for eventName in events {
+                let command = "python3 \"\(scriptPath)\" \(eventName)"
+                var eventEntries = (hooksDict[eventName] as? [[String: Any]]) ?? []
+
+                // Remove older NotchIsland hook entries to avoid duplicates while preserving all user hooks
+                eventEntries.removeAll { entry in
+                    guard let innerHooks = entry["hooks"] as? [[String: Any]] else { return false }
+                    return innerHooks.contains { ($0["command"] as? String)?.contains("agy_status_hook.py") == true }
+                }
+
+                let newEntry: [String: Any] = [
+                    "hooks": [
+                        [
+                            "type": "command",
+                            "command": command
+                        ]
+                    ]
+                ]
+                eventEntries.append(newEntry)
+                hooksDict[eventName] = eventEntries
+            }
+
+            root["hooks"] = hooksDict
+            let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try encoded.write(to: hooksURL, options: .atomic)
+
+            isHookConfigured = true
+            showHookMessage("已自动配置 Antigravity 实时同步 Hook")
+        } catch {
+            showHookMessage("写入 hooks.json 失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func showHookMessage(_ msg: String) {
+        hookStatusMessage = msg
+        hookMsgClearTask?.cancel()
+        hookMsgClearTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled else { return }
+            self?.hookStatusMessage = nil
+        }
     }
 
     private func reloadIfNeeded(suppressAlerts: Bool) {
@@ -599,10 +710,38 @@ final class AntigravityMonitor: ObservableObject {
 
     nonisolated private static func formatIsoClock(_ iso: String?) -> String {
         guard let iso, !iso.isEmpty else { return "" }
-        let formatter = ISO8601DateFormatter()
-        guard let date = formatter.date(from: iso) else { return "" }
+        return ClockFormatterCache.shared.formatClock(iso)
+    }
+}
+
+private final class ClockFormatterCache: @unchecked Sendable {
+    static let shared = ClockFormatterCache()
+
+    private let lock = NSLock()
+    private let isoStandard: ISO8601DateFormatter
+    private let isoFractional: ISO8601DateFormatter
+    private let clockFormatter: DateFormatter
+
+    private init() {
+        let std = ISO8601DateFormatter()
+        std.formatOptions = [.withInternetDateTime]
+        self.isoStandard = std
+
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.isoFractional = frac
+
         let out = DateFormatter()
         out.dateFormat = "HH:mm"
-        return out.string(from: date)
+        self.clockFormatter = out
+    }
+
+    func formatClock(_ iso: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let date = isoFractional.date(from: iso) ?? isoStandard.date(from: iso) {
+            return clockFormatter.string(from: date)
+        }
+        return ""
     }
 }

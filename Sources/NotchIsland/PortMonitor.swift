@@ -41,6 +41,11 @@ final class PortMonitor: ObservableObject {
         }
     }
 
+    func openURL(for entry: ListeningPortEntry) {
+        guard let url = URL(string: entry.localURLString) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     func copyURL(for entry: ListeningPortEntry) {
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -121,7 +126,7 @@ final class PortMonitor: ObservableObject {
             "bun", "deno", "uvicorn", "gunicorn", "nginx", "postgres", "mysql",
             "redis", "mongod", "docker", "php", "swift", "dotnet", "beam.smp",
             "esbuild", "webpack", "flask", "django", "caddy", "traefik", "ollama",
-            "hugo", "jekyll", "jekyll", "pnpm", "yarn", "npm", "tsx", "ts-node"
+            "hugo", "jekyll", "pnpm", "yarn", "npm", "tsx", "ts-node"
         ]
 
         let commonDevPorts: Set<Int> = [

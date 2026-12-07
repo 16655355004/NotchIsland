@@ -9,16 +9,19 @@ Contract compliance:
   ~/Library/Application Support/NotchIsland/agy_status.json
 """
 
+import fcntl
 import json
 import os
 import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 STATE_DIR = Path.home() / "Library" / "Application Support" / "NotchIsland"
 STATE_FILE = STATE_DIR / "agy_status.json"
+LOCK_FILE = STATE_DIR / "agy_status.lock"
 MAX_SESSIONS = 6
 
 APPROVAL_TOOLS = {
@@ -64,6 +67,35 @@ def truncate(text: str, limit: int = 96) -> str:
     if len(cleaned) <= limit:
         return cleaned
     return cleaned[: limit - 1] + "…"
+
+
+@contextmanager
+def state_file_lock():
+    """Acquire an advisory exclusive lock so concurrent hook invocations never clobber updates."""
+    lock_fd = None
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        lock_fd = os.open(str(LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    except Exception:
+        if lock_fd is not None:
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+            lock_fd = None
+    try:
+        yield
+    finally:
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
 
 
 def load_state() -> dict:
@@ -126,12 +158,17 @@ def main() -> None:
 
     event = str(payload.get("hookEventName") or cli_event or "")
 
-    # Always emit pass-through response cleanly
+    # Always emit pass-through response cleanly first so Antigravity is never blocked
     emit_passthrough(event)
 
     conv_id = str(payload.get("conversationId") or "default")
     now = time.time()
 
+    with state_file_lock():
+        _update_state_locked(event, payload, conv_id, now)
+
+
+def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) -> None:
     state = load_state()
     sessions = state.get("sessions")
     if not isinstance(sessions, dict):

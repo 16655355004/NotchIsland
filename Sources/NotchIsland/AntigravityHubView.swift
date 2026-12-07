@@ -168,7 +168,6 @@ struct AntigravityHubView: View {
     @State private var subMode: SubMode = .sessions
     @State private var draftPrompt: String = ""
     @State private var isThinkingExpanded: Bool = true
-    @State private var isStepsExpanded: Bool = true
 
     var body: some View {
         VStack(spacing: 8) {
@@ -182,7 +181,20 @@ struct AntigravityHubView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
+            monitor.checkHookStatus()
             monitor.refreshSelectedTranscript(force: true)
+            consumePendingDraftIfNeeded()
+        }
+        .onChange(of: chat.pendingDraftPrompt) { _, _ in
+            consumePendingDraftIfNeeded()
+        }
+    }
+
+    private func consumePendingDraftIfNeeded() {
+        if let staged = chat.pendingDraftPrompt, !staged.isEmpty {
+            subMode = .quickChat
+            draftPrompt = staged
+            chat.pendingDraftPrompt = nil
         }
     }
 
@@ -229,17 +241,39 @@ struct AntigravityHubView: View {
 
             if subMode == .sessions {
                 HStack(spacing: 5) {
-                    // Read-only compliance badge
-                    HStack(spacing: 3) {
-                        Image(systemName: "eye")
-                            .font(.system(size: 8.5, weight: .semibold))
-                        Text("只读同步")
+                    if let hookMsg = monitor.hookStatusMessage {
+                        Text(hookMsg)
                             .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(Color(red: 0.28, green: 0.90, blue: 0.60))
+                            .lineLimit(1)
+                    } else if !monitor.isHookConfigured {
+                        Button(action: { monitor.installHook() }) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "wrench.and.screwdriver.fill")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                Text("一键配置 Hook")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundStyle(Color(red: 1.0, green: 0.80, blue: 0.30))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color(red: 1.0, green: 0.74, blue: 0.22).opacity(0.16)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("自动将只读状态 Hook 注册到 ~/.gemini/config/hooks.json")
+                    } else {
+                        // Read-only compliance badge
+                        HStack(spacing: 3) {
+                            Image(systemName: "eye")
+                                .font(.system(size: 8.5, weight: .semibold))
+                            Text("只读同步")
+                                .font(.system(size: 9, weight: .medium))
+                        }
+                        .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.14)))
                     }
-                    .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.14)))
 
                     Button(action: { monitor.focusAntigravityApp() }) {
                         HStack(spacing: 3) {
@@ -257,21 +291,40 @@ struct AntigravityHubView: View {
                 }
             } else {
                 HStack(spacing: 5) {
-                    Button(action: { chat.pickWorkingDirectory() }) {
+                    Menu {
+                        if !chat.recentWorkspaces.isEmpty {
+                            Section("最近工作目录") {
+                                ForEach(chat.recentWorkspaces, id: \.self) { url in
+                                    Button(action: { chat.selectWorkingDirectory(url) }) {
+                                        let isCurrent = url.standardizedFileURL == chat.workingDirectory.standardizedFileURL
+                                        Text((isCurrent ? "✓ " : "") + url.lastPathComponent)
+                                    }
+                                }
+                            }
+                            Divider()
+                        }
+                        Button("选择其他文件夹…") {
+                            chat.pickWorkingDirectory()
+                        }
+                    } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "folder")
                                 .font(.system(size: 8.5))
                             Text(chat.workspaceDisplayName)
                                 .font(.system(size: 9.5, weight: .medium))
                                 .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7.5, weight: .semibold))
+                                .opacity(0.6)
                         }
-                        .foregroundStyle(.white.opacity(0.62))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color.white.opacity(0.07)))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
                     }
-                    .buttonStyle(.plain)
-                    .help("工作目录：\(chat.workingDirectory.path)")
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("当前工作目录：\(chat.workingDirectory.path)")
 
                     if !chat.messages.isEmpty {
                         Button(action: { chat.newConversation() }) {
@@ -549,18 +602,47 @@ struct AntigravityHubView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 9) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 24))
                         .foregroundStyle(Color(red: 0.56, green: 0.54, blue: 1.0).opacity(0.7))
-                    Text("已接入 Antigravity 官方 Hook")
+                    Text(monitor.isHookConfigured ? "已接入 Antigravity 官方 Hook" : "尚未配置 Antigravity 实时同步 Hook")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text("桌面端或 CLI 运行任务时，这里会实时展示进度、步骤清单、思考过程与对话记录")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
+                        .foregroundStyle(.white.opacity(0.88))
+                    Text(
+                        monitor.isHookConfigured
+                            ? "桌面端或 CLI 运行任务时，这里会实时展示进度、步骤清单、思考过程与对话记录"
+                            : "一键注册只读观察脚本到 ~/.gemini/config/hooks.json，即可开启刘海动效与任务进度同步"
+                    )
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+
+                    if !monitor.isHookConfigured {
+                        Button(action: { monitor.installHook() }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "bolt.badge.checkmark")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("一键启用实时同步 Hook")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.45, green: 0.44, blue: 1.0), Color(red: 0.24, green: 0.72, blue: 1.0)],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
@@ -842,28 +924,17 @@ private struct TranscriptTimelineRow: View {
                     .opacity(isHovered || isCopied ? 1 : 0.35)
                 }
 
-                let cleaned = Self.cleanMarkdownPreview(entry.text)
-                let isLong = cleaned.count > 160 || cleaned.contains("\n")
+                let isLong = entry.text.count > 180 || entry.text.contains("\n") || entry.text.contains("```")
 
                 if isExpanded {
-                    Text(cleaned)
-                        .font(.system(size: 10.5))
-                        .lineSpacing(2.2)
-                        .foregroundStyle(.white.opacity(0.88))
-                        .textSelection(.enabled)
+                    MarkdownRichContentView(text: entry.text, fontSize: 10.5)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ScrollView(.vertical, showsIndicators: isLong) {
-                        Text(cleaned)
-                            .font(.system(size: 10.5))
-                            .lineSpacing(2.2)
-                            .foregroundStyle(.white.opacity(0.88))
-                            .textSelection(.enabled)
+                        MarkdownRichContentView(text: entry.text, fontSize: 10.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxHeight: isLong ? 128 : 96)
+                    .frame(maxHeight: isLong ? 136 : 96)
                 }
 
                 if isLong {
@@ -891,19 +962,158 @@ private struct TranscriptTimelineRow: View {
             .onHover { isHovered = $0 }
         }
     }
+}
 
-    private static func cleanMarkdownPreview(_ raw: String) -> String {
-        var text = raw.replacingOccurrences(
-            of: #"\[([^\]]+)\]\([^)]+\)"#,
-            with: "$1",
-            options: .regularExpression
+// MARK: - Lightweight Native Markdown + Fenced Code Block Renderer
+private struct MarkdownRichContentView: View {
+    enum Segment: Identifiable {
+        case prose(id: Int, content: String)
+        case code(id: Int, language: String, content: String)
+
+        var id: Int {
+            switch self {
+            case .prose(let id, _), .code(let id, _, _): return id
+            }
+        }
+    }
+
+    let text: String
+    let fontSize: CGFloat
+
+    private var segments: [Segment] {
+        Self.parseSegments(text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(segments) { segment in
+                switch segment {
+                case .prose(_, let content):
+                    proseText(content)
+                case .code(_, let lang, let code):
+                    MarkdownCodeBlockCard(language: lang, code: code, fontSize: max(9.5, fontSize - 0.5))
+                }
+            }
+        }
+    }
+
+    private func proseText(_ raw: String) -> some View {
+        let normalized = raw
+            .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\n#{1,6}\s+"#, with: "\n", options: .regularExpression)
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        if let attr = try? AttributedString(markdown: normalized, options: options) {
+            return Text(attr)
+                .font(.system(size: fontSize))
+                .lineSpacing(2.2)
+                .foregroundStyle(.white.opacity(0.88))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        return Text(normalized)
+            .font(.system(size: fontSize))
+            .lineSpacing(2.2)
+            .foregroundStyle(.white.opacity(0.88))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func parseSegments(_ input: String) -> [Segment] {
+        var result: [Segment] = []
+        let lines = input.components(separatedBy: "\n")
+        var inCode = false
+        var codeLang = ""
+        var buffer: [String] = []
+        var nextID = 0
+
+        func flushBuffer() {
+            let joined = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            buffer.removeAll()
+            guard !joined.isEmpty else { return }
+            if inCode {
+                result.append(.code(id: nextID, language: codeLang, content: joined))
+            } else {
+                result.append(.prose(id: nextID, content: joined))
+            }
+            nextID += 1
+        }
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if !inCode {
+                    flushBuffer()
+                    inCode = true
+                    codeLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                } else {
+                    flushBuffer()
+                    inCode = false
+                    codeLang = ""
+                }
+            } else {
+                buffer.append(line)
+            }
+        }
+        flushBuffer()
+        return result
+    }
+}
+
+private struct MarkdownCodeBlockCard: View {
+    let language: String
+    let code: String
+    let fontSize: CGFloat
+
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(language.isEmpty ? "code" : language)
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.42))
+                Spacer()
+                Button(action: copyCode) {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 8))
+                        Text(copied ? "已复制" : "复制代码")
+                            .font(.system(size: 8.5, weight: .medium))
+                    }
+                    .foregroundStyle(copied ? Color(red: 0.28, green: 0.90, blue: 0.56) : .white.opacity(0.55))
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(code)
+                    .font(.system(size: fontSize, design: .monospaced))
+                    .foregroundStyle(Color(red: 0.78, green: 0.90, blue: 1.0))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.42))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+                )
         )
-        text = text.replacingOccurrences(of: "**", with: "")
-        text = text.replacingOccurrences(of: "`", with: "")
-        text = text.replacingOccurrences(of: "### ", with: "")
-        text = text.replacingOccurrences(of: "## ", with: "")
-        text = text.replacingOccurrences(of: "\n---\n", with: "\n")
-        return text
+    }
+
+    private func copyCode() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(code, forType: .string)
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            copied = false
+        }
     }
 }
 
@@ -961,11 +1171,19 @@ private struct ChatBubbleView: View {
                         }
                     }
 
-                    Text(message.text.isEmpty && message.isStreaming ? "…" : message.text)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(message.role == .error ? Color(red: 1.0, green: 0.72, blue: 0.72) : .white.opacity(0.92))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if message.role == .error {
+                        Text(message.text)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.72))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if message.text.isEmpty && message.isStreaming {
+                        Text("…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.white.opacity(0.92))
+                    } else {
+                        MarkdownRichContentView(text: message.text, fontSize: 11)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)

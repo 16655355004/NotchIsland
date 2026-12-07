@@ -1,4 +1,5 @@
 import Foundation
+import ServiceManagement
 
 @MainActor
 final class LaunchAtLoginManager: ObservableObject {
@@ -11,11 +12,22 @@ final class LaunchAtLoginManager: ObservableObject {
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
 
+    private var isRunningAsAppBundle: Bool {
+        Bundle.main.bundlePath.hasSuffix(".app")
+    }
+
     init() {
         refreshStatus()
     }
 
     func refreshStatus() {
+        if isRunningAsAppBundle {
+            let status = SMAppService.mainApp.status
+            if status == .enabled {
+                isEnabled = true
+                return
+            }
+        }
         isEnabled = FileManager.default.fileExists(atPath: agentPlistURL.path)
     }
 
@@ -33,6 +45,17 @@ final class LaunchAtLoginManager: ObservableObject {
     }
 
     private func enable() {
+        if isRunningAsAppBundle {
+            do {
+                try SMAppService.mainApp.register()
+                // Remove legacy LaunchAgent plist to avoid duplicate launches
+                try? FileManager.default.removeItem(at: agentPlistURL)
+                return
+            } catch {
+                // Fall back to LaunchAgent plist if ad-hoc signed bundle cannot register via SMAppService
+            }
+        }
+
         let dir = agentPlistURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -59,6 +82,9 @@ final class LaunchAtLoginManager: ObservableObject {
     }
 
     private func disable() {
+        if isRunningAsAppBundle {
+            try? SMAppService.mainApp.unregister()
+        }
         try? FileManager.default.removeItem(at: agentPlistURL)
     }
 }

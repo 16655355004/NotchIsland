@@ -1,6 +1,6 @@
 import AppKit
-import Foundation
 import Combine
+import Foundation
 
 struct ClipboardEntry: Identifiable, Equatable {
     enum Kind: String, Codable, Equatable {
@@ -15,7 +15,8 @@ struct ClipboardEntry: Identifiable, Equatable {
     let preview: String
     let fullText: String?
     let fileURLs: [URL]?
-    let imageData: Data?
+    let imageFileName: String?
+    let imageByteCount: Int?
     let timestamp: Date
     var isPinned: Bool
 
@@ -30,6 +31,9 @@ struct ClipboardEntry: Identifiable, Equatable {
             let count = fileURLs?.count ?? 1
             return count > 1 ? "\(count) 个文件" : "文件"
         case .image:
+            if let bytes = imageByteCount, bytes > 0 {
+                return "图片 · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))"
+            }
             return "图片"
         }
     }
@@ -59,7 +63,9 @@ private struct PersistedClipboardEntry: Codable {
     let preview: String
     let fullText: String?
     let filePaths: [String]?
-    let imageBase64: String?
+    let imageFileName: String?
+    let imageByteCount: Int?
+    let imageBase64: String? // Legacy compatibility for migration
     let timestamp: Date
     let isPinned: Bool
 }
@@ -69,17 +75,15 @@ final class ClipboardMonitor: ObservableObject {
     @Published private(set) var items: [ClipboardEntry] = []
     @Published private(set) var copiedItemID: UUID?
 
-    let maxItems = 20
+    let maxItems = 50
     private var lastChangeCount: Int
     private var timer: Timer?
     private var clearCopiedFeedbackTask: Task<Void, Never>?
+    private var imageCache: [UUID: NSImage] = [:]
 
-    private var storageURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let dir = appSupport.appendingPathComponent("NotchIsland", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("clipboard_history.json")
-    }
+    private let appSupportDir: URL
+    private let imagesDir: URL
+    private let storageURL: URL
 
     private let concealedTypes: Set<NSPasteboard.PasteboardType> = [
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
@@ -88,7 +92,16 @@ final class ClipboardMonitor: ObservableObject {
     ]
 
     init() {
-        lastChangeCount = NSPasteboard.general.changeCount
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = appSupport.appendingPathComponent("NotchIsland", isDirectory: true)
+        let imgDir = dir.appendingPathComponent("clipboard_images", isDirectory: true)
+        try? FileManager.default.createDirectory(at: imgDir, withIntermediateDirectories: true)
+
+        self.appSupportDir = dir
+        self.imagesDir = imgDir
+        self.storageURL = dir.appendingPathComponent("clipboard_history.json")
+        self.lastChangeCount = NSPasteboard.general.changeCount
+
         loadPersistedItems()
         captureCurrentPasteboard(ignoreConcealed: true)
         startMonitoring()
@@ -103,6 +116,39 @@ final class ClipboardMonitor: ObservableObject {
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    func stopMonitoring() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    func imageURL(for entry: ClipboardEntry) -> URL? {
+        guard let name = entry.imageFileName, !name.isEmpty else { return nil }
+        let url = imagesDir.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func cachedImage(for entry: ClipboardEntry) -> NSImage? {
+        guard entry.kind == .image else { return nil }
+        if let cached = imageCache[entry.id] {
+            return cached
+        }
+        guard let url = imageURL(for: entry),
+              let img = NSImage(contentsOf: url) else {
+            return nil
+        }
+        imageCache[entry.id] = img
+        return img
+    }
+
+    func openURL(for entry: ClipboardEntry) {
+        guard entry.kind == .url,
+              let raw = entry.fullText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: raw) else {
+            return
+        }
+        NSWorkspace.shared.open(url)
     }
 
     func copyToPasteboard(_ entry: ClipboardEntry) {
@@ -121,8 +167,13 @@ final class ClipboardMonitor: ObservableObject {
                 pb.setString(text, forType: .string)
             }
         case .image:
-            if let data = entry.imageData {
-                pb.setData(data, forType: .tiff)
+            if let url = imageURL(for: entry), let data = try? Data(contentsOf: url) {
+                if let img = cachedImage(for: entry) ?? NSImage(data: data) {
+                    pb.writeObjects([img])
+                    pb.setData(data, forType: .png)
+                } else {
+                    pb.setData(data, forType: .png)
+                }
             }
         }
 
@@ -137,7 +188,8 @@ final class ClipboardMonitor: ObservableObject {
                 preview: existing.preview,
                 fullText: existing.fullText,
                 fileURLs: existing.fileURLs,
-                imageData: existing.imageData,
+                imageFileName: existing.imageFileName,
+                imageByteCount: existing.imageByteCount,
                 timestamp: Date(),
                 isPinned: existing.isPinned
             )
@@ -164,23 +216,36 @@ final class ClipboardMonitor: ObservableObject {
 
     func remove(_ entry: ClipboardEntry) {
         items.removeAll { $0.id == entry.id }
+        imageCache.removeValue(forKey: entry.id)
+        deleteImageFile(named: entry.imageFileName)
         saveItems()
     }
 
-    /// Clears non-pinned items (or all items if none are pinned / all are cleared)
+    /// Clears non-pinned items (or all items if none are pinned)
     func clearUnpinned() {
         let hasPinned = items.contains(where: \.isPinned)
+        let toRemove: [ClipboardEntry]
         if hasPinned {
+            toRemove = items.filter { !$0.isPinned }
             items.removeAll { !$0.isPinned }
         } else {
+            toRemove = items
             items.removeAll()
+        }
+        for item in toRemove {
+            imageCache.removeValue(forKey: item.id)
+            deleteImageFile(named: item.imageFileName)
         }
         copiedItemID = nil
         saveItems()
     }
 
     func clearAll() {
+        for item in items {
+            deleteImageFile(named: item.imageFileName)
+        }
         items.removeAll()
+        imageCache.removeAll()
         copiedItemID = nil
         saveItems()
     }
@@ -212,7 +277,8 @@ final class ClipboardMonitor: ObservableObject {
                 preview: preview,
                 fullText: pathText,
                 fileURLs: urls,
-                imageData: nil,
+                imageFileName: nil,
+                imageByteCount: nil,
                 timestamp: Date(),
                 isPinned: false
             ))
@@ -239,36 +305,76 @@ final class ClipboardMonitor: ObservableObject {
                 id: UUID(),
                 kind: isURL ? .url : .text,
                 preview: String(singleLinePreview.prefix(180)),
-                fullText: String(rawText.prefix(20_000)),
+                fullText: String(rawText.prefix(24_000)),
                 fileURLs: nil,
-                imageData: nil,
+                imageFileName: nil,
+                imageByteCount: nil,
                 timestamp: Date(),
                 isPinned: false
             ))
             return
         }
 
-        // 3. Copied image (compressed PNG thumbnail up to 4MB so disk persistence stays fast)
-        if let image = NSImage(pasteboard: pb),
-           let tiff = image.tiffRepresentation,
-           tiff.count <= 8 * 1024 * 1024 {
+        // 3. Copied image -> store cleanly as PNG file in Application Support
+        if let image = NSImage(pasteboard: pb) {
+            let pngData: Data?
+            if let existingPNG = pb.data(forType: .png), existingPNG.count <= 12 * 1024 * 1024 {
+                pngData = existingPNG
+            } else if let tiff = image.tiffRepresentation,
+                      tiff.count <= 20 * 1024 * 1024,
+                      let rep = NSBitmapImageRep(data: tiff),
+                      let converted = rep.representation(using: .png, properties: [:]) {
+                pngData = converted
+            } else {
+                pngData = nil
+            }
+
+            guard let data = pngData, !data.isEmpty, data.count <= 12 * 1024 * 1024 else { return }
+
+            // Avoid duplicate image insert by checking byte count + quick prefix/suffix match
+            if let existing = items.first(where: { $0.kind == .image && $0.imageByteCount == data.count }),
+               let existingURL = imageURL(for: existing),
+               let existingData = try? Data(contentsOf: existingURL),
+               existingData == data {
+                // Promote existing entry
+                let promoted = ClipboardEntry(
+                    id: existing.id,
+                    kind: .image,
+                    preview: existing.preview,
+                    fullText: nil,
+                    fileURLs: nil,
+                    imageFileName: existing.imageFileName,
+                    imageByteCount: existing.imageByteCount,
+                    timestamp: Date(),
+                    isPinned: existing.isPinned
+                )
+                items.removeAll { $0.id == existing.id }
+                items.insert(promoted, at: 0)
+                sortItems()
+                saveItems()
+                return
+            }
+
+            let entryID = UUID()
+            let fileName = "\(entryID.uuidString).png"
+            let targetFile = imagesDir.appendingPathComponent(fileName)
+            do {
+                try data.write(to: targetFile, options: .atomic)
+            } catch {
+                return
+            }
+
+            imageCache[entryID] = image
             let size = image.size
             let preview = "图片 (\(Int(size.width)) × \(Int(size.height)))"
-            let persistedBytes: Data
-            if let rep = NSBitmapImageRep(data: tiff),
-               let png = rep.representation(using: .png, properties: [:]),
-               png.count <= 2 * 1024 * 1024 {
-                persistedBytes = png
-            } else {
-                persistedBytes = tiff
-            }
             insertEntry(ClipboardEntry(
-                id: UUID(),
+                id: entryID,
                 kind: .image,
                 preview: preview,
                 fullText: nil,
                 fileURLs: nil,
-                imageData: persistedBytes,
+                imageFileName: fileName,
+                imageByteCount: data.count,
                 timestamp: Date(),
                 isPinned: false
             ))
@@ -285,7 +391,7 @@ final class ClipboardMonitor: ObservableObject {
             case (.file, .file):
                 isMatch = existing.fileURLs == incoming.fileURLs
             case (.image, .image):
-                isMatch = existing.imageData == incoming.imageData
+                isMatch = existing.id == incoming.id
             default:
                 isMatch = false
             }
@@ -317,24 +423,31 @@ final class ClipboardMonitor: ObservableObject {
         let pinned = items.filter(\.isPinned)
         let unpinned = items.filter { !$0.isPinned }
         let keepUnpinned = max(0, maxItems - pinned.count)
+        let dropped = unpinned.dropFirst(keepUnpinned)
+        for item in dropped {
+            imageCache.removeValue(forKey: item.id)
+            deleteImageFile(named: item.imageFileName)
+        }
         items = pinned + Array(unpinned.prefix(keepUnpinned))
+    }
+
+    private func deleteImageFile(named fileName: String?) {
+        guard let fileName, !fileName.isEmpty else { return }
+        let fileURL = imagesDir.appendingPathComponent(fileName)
+        try? FileManager.default.removeItem(at: fileURL)
     }
 
     private func saveItems() {
         let payload = items.map { item -> PersistedClipboardEntry in
-            let imgB64: String?
-            if let data = item.imageData, data.count <= 1_500_000 {
-                imgB64 = data.base64EncodedString()
-            } else {
-                imgB64 = nil
-            }
-            return PersistedClipboardEntry(
+            PersistedClipboardEntry(
                 id: item.id,
                 kind: item.kind,
                 preview: item.preview,
                 fullText: item.fullText,
                 filePaths: item.fileURLs?.map(\.path),
-                imageBase64: imgB64,
+                imageFileName: item.imageFileName,
+                imageByteCount: item.imageByteCount,
+                imageBase64: nil,
                 timestamp: item.timestamp,
                 isPinned: item.isPinned
             )
@@ -356,19 +469,60 @@ final class ClipboardMonitor: ObservableObject {
         decoder.dateDecodingStrategy = .iso8601
         guard let decoded = try? decoder.decode([PersistedClipboardEntry].self, from: data) else { return }
 
-        items = decoded.map { raw in
-            ClipboardEntry(
+        var migratedAny = false
+        var loaded: [ClipboardEntry] = []
+
+        for raw in decoded {
+            var fileName = raw.imageFileName
+            var byteCount = raw.imageByteCount
+
+            // Migrate legacy Base64 images to disk files seamlessly
+            if raw.kind == .image, fileName == nil, let b64 = raw.imageBase64, let imgData = Data(base64Encoded: b64) {
+                let migratedName = "\(raw.id.uuidString).png"
+                let targetFile = imagesDir.appendingPathComponent(migratedName)
+                if (try? imgData.write(to: targetFile, options: .atomic)) != nil {
+                    fileName = migratedName
+                    byteCount = imgData.count
+                    migratedAny = true
+                }
+            }
+
+            // Skip broken legacy image entries whose data was dropped previously
+            if raw.kind == .image {
+                guard let name = fileName,
+                      FileManager.default.fileExists(atPath: imagesDir.appendingPathComponent(name).path) else {
+                    migratedAny = true
+                    continue
+                }
+            }
+
+            loaded.append(ClipboardEntry(
                 id: raw.id,
                 kind: raw.kind,
                 preview: raw.preview,
                 fullText: raw.fullText,
                 fileURLs: raw.filePaths?.map { URL(fileURLWithPath: $0) },
-                imageData: raw.imageBase64.flatMap { Data(base64Encoded: $0) },
+                imageFileName: fileName,
+                imageByteCount: byteCount,
                 timestamp: raw.timestamp,
                 isPinned: raw.isPinned
-            )
+            ))
         }
+
+        items = loaded
         sortItems()
         trimToLimit()
+        cleanupOrphanedImages()
+        if migratedAny {
+            saveItems()
+        }
+    }
+
+    private func cleanupOrphanedImages() {
+        let validNames = Set(items.compactMap(\.imageFileName))
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: imagesDir.path) else { return }
+        for file in files where !validNames.contains(file) {
+            try? FileManager.default.removeItem(at: imagesDir.appendingPathComponent(file))
+        }
     }
 }

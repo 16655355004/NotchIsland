@@ -67,11 +67,11 @@ struct AppMemoryUsage: Identifiable, Equatable {
     }
 
     var percentText: String {
-        let pct = ratio * 100.0
-        if pct >= 10.0 {
-            return String(format: "%.1f%%", pct)
-        }
-        return String(format: "%.1f%%", pct)
+        String(format: "%.1f%%", ratio * 100.0)
+    }
+
+    var isCLIProcess: Bool {
+        bundlePath == nil
     }
 }
 
@@ -80,6 +80,9 @@ final class SystemMetricsMonitor: ObservableObject {
     @Published private(set) var snapshot: MemorySnapshot = .empty
     @Published private(set) var history: [Double] = []
     @Published private(set) var topApps: [AppMemoryUsage] = []
+    @Published private(set) var cpuUsagePercent: Int = 0
+    @Published private(set) var netDownloadBytesPerSec: UInt64 = 0
+    @Published private(set) var netUploadBytesPerSec: UInt64 = 0
     @Published private(set) var isCleaning: Bool = false
     @Published private(set) var cleanResultMessage: String?
 
@@ -90,6 +93,8 @@ final class SystemMetricsMonitor: ObservableObject {
     private var isScanningApps = false
     private var clearMessageTask: Task<Void, Never>?
     private var iconCache: [String: NSImage] = [:]
+    private var prevCPUTicks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
+    private var prevNetSample: (inBytes: UInt64, outBytes: UInt64, time: Date)?
 
     init() {
         refresh()
@@ -143,6 +148,41 @@ final class SystemMetricsMonitor: ObservableObject {
         history.append(newSnapshot.usageRatio)
         if history.count > maxHistoryPoints {
             history.removeFirst(history.count - maxHistoryPoints)
+        }
+        updateCPULoad()
+        updateNetworkThroughput()
+    }
+
+    private func updateCPULoad() {
+        guard let current = Self.readCPUTicks() else { return }
+        if let prev = prevCPUTicks {
+            let dUser = current.user >= prev.user ? current.user - prev.user : 0
+            let dSys = current.system >= prev.system ? current.system - prev.system : 0
+            let dIdle = current.idle >= prev.idle ? current.idle - prev.idle : 0
+            let dNice = current.nice >= prev.nice ? current.nice - prev.nice : 0
+            let total = dUser + dSys + dIdle + dNice
+            if total > 0 {
+                let active = Double(dUser + dSys + dNice) / Double(total)
+                cpuUsagePercent = min(100, max(0, Int((active * 100.0).rounded())))
+            }
+        }
+        prevCPUTicks = current
+    }
+
+    private func updateNetworkThroughput() {
+        let now = Date()
+        let totals = Self.readNetworkBytes()
+        if let prev = prevNetSample {
+            let dt = now.timeIntervalSince(prev.time)
+            if dt >= 0.25 {
+                let dIn = totals.inBytes >= prev.inBytes ? totals.inBytes - prev.inBytes : 0
+                let dOut = totals.outBytes >= prev.outBytes ? totals.outBytes - prev.outBytes : 0
+                netDownloadBytesPerSec = UInt64(Double(dIn) / dt)
+                netUploadBytesPerSec = UInt64(Double(dOut) / dt)
+                prevNetSample = (totals.inBytes, totals.outBytes, now)
+            }
+        } else {
+            prevNetSample = (totals.inBytes, totals.outBytes, now)
         }
     }
 
@@ -499,6 +539,59 @@ final class SystemMetricsMonitor: ObservableObject {
             pressure: pressure,
             timestamp: Date()
         )
+    }
+
+    nonisolated private static func readCPUTicks() -> (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)? {
+        var info = host_cpu_load_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return (
+            user: UInt64(info.cpu_ticks.0),
+            system: UInt64(info.cpu_ticks.1),
+            idle: UInt64(info.cpu_ticks.2),
+            nice: UInt64(info.cpu_ticks.3)
+        )
+    }
+
+    nonisolated private static func readNetworkBytes() -> (inBytes: UInt64, outBytes: UInt64) {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return (0, 0) }
+        defer { freeifaddrs(firstAddr) }
+
+        var totalIn: UInt64 = 0
+        var totalOut: UInt64 = 0
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+
+        while let current = cursor {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp && !isLoopback,
+               let addr = current.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_LINK),
+               let dataPtr = current.pointee.ifa_data {
+                let ifData = dataPtr.assumingMemoryBound(to: if_data.self).pointee
+                totalIn += UInt64(ifData.ifi_ibytes)
+                totalOut += UInt64(ifData.ifi_obytes)
+            }
+            cursor = current.pointee.ifa_next
+        }
+        return (totalIn, totalOut)
+    }
+
+    static func formatSpeed(_ bytesPerSec: UInt64) -> String {
+        if bytesPerSec < 1024 { return "0 K/s" }
+        let kb = Double(bytesPerSec) / 1024.0
+        if kb < 1024.0 {
+            return String(format: "%.0f K/s", kb)
+        }
+        let mb = kb / 1024.0
+        return mb >= 10.0 ? String(format: "%.1f M/s", mb) : String(format: "%.2f M/s", mb)
     }
 
     static func formatBytes(_ bytes: UInt64) -> String {

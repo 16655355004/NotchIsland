@@ -26,9 +26,12 @@ final class AntigravityChatService: ObservableObject {
     @Published private(set) var conversationID: String?
     @Published private(set) var copiedMessageID: UUID?
     @Published var workingDirectory: URL
+    @Published private(set) var recentWorkspaces: [URL] = []
+    @Published var pendingDraftPrompt: String?
 
     var onChatEventAlert: ((AgyAlertEvent) -> Void)?
 
+    private let recentWorkspacesKey = "com.dwh.NotchIsland.recentAgyWorkspaces"
     private var activeProcess: Process?
     private var activeAssistantMessageID: UUID?
     private var copiedClearTask: Task<Void, Never>?
@@ -43,6 +46,7 @@ final class AntigravityChatService: ObservableObject {
     init() {
         let defaultDir = URL(fileURLWithPath: NSHomeDirectory())
         self.workingDirectory = defaultDir
+        loadRecentWorkspaces()
     }
 
     var agyBinaryPath: String? {
@@ -69,7 +73,38 @@ final class AntigravityChatService: ObservableObject {
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 5)
 
         if panel.runModal() == .OK, let url = panel.url {
-            workingDirectory = url
+            selectWorkingDirectory(url)
+        }
+    }
+
+    func selectWorkingDirectory(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        workingDirectory = standardized
+        recentWorkspaces.removeAll { $0.standardizedFileURL == standardized }
+        recentWorkspaces.insert(standardized, at: 0)
+        if recentWorkspaces.count > 5 {
+            recentWorkspaces = Array(recentWorkspaces.prefix(5))
+        }
+        UserDefaults.standard.set(recentWorkspaces.map(\.path), forKey: recentWorkspacesKey)
+    }
+
+    func stageDraftPrompt(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        pendingDraftPrompt = String(trimmed.prefix(3000))
+    }
+
+    private func loadRecentWorkspaces() {
+        let paths = UserDefaults.standard.stringArray(forKey: recentWorkspacesKey) ?? []
+        let fm = FileManager.default
+        let valid = paths.compactMap { path -> URL? in
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return nil }
+            return URL(fileURLWithPath: path)
+        }
+        recentWorkspaces = Array(valid.prefix(5))
+        if let first = recentWorkspaces.first {
+            workingDirectory = first
         }
     }
 

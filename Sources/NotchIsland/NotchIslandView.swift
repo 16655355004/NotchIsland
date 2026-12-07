@@ -112,6 +112,7 @@ struct NotchIslandView: View {
     let agyMonitor: AntigravityMonitor
     let agyChat: AntigravityChatService
     let portMonitor: PortMonitor
+    let focusTimer: FocusTimerManager
 
     let onSelectTab: (IslandTab) -> Void
     let onTogglePin: () -> Void
@@ -121,6 +122,8 @@ struct NotchIslandView: View {
     let onShelfDragOutStateChanged: (Bool) -> Void
     let onToastTap: () -> Void
     let onToastDismiss: () -> Void
+    let onSendToShelf: ([URL]) -> Void
+    let onAskAgyFromClipboard: (String) -> Void
 
     private var geo: NotchGeometry { state.geometry }
 
@@ -218,10 +221,14 @@ struct NotchIslandView: View {
                 .overlay(alignment: .top) {
                     if state.isShellVisible {
                         if state.mode == .liveActivity {
+                            let agyLive = agyMonitor.isActivelyWorking || agyChat.isStreaming || state.isPreviewingAgyLive
                             GoogleNotchLiveActivityView(
                                 notchWidth: geo.notchWidth,
                                 notchHeight: geo.notchHeight,
-                                isNeedsApproval: agyMonitor.overallState == .needsApproval
+                                isAgyActive: agyLive,
+                                isNeedsApproval: agyMonitor.overallState == .needsApproval,
+                                timerText: focusTimer.isActive ? focusTimer.formattedRemaining : nil,
+                                timerPaused: focusTimer.isPaused
                             )
                             .frame(width: geo.liveActivityWidth, height: geo.liveActivityHeight, alignment: .top)
                         } else if state.mode != .expanded, let hud = state.activeSystemHUD {
@@ -286,10 +293,12 @@ struct NotchIslandView: View {
             TopEarHeaderView(
                 metrics: metrics,
                 agyMonitor: agyMonitor,
+                focusTimer: focusTimer,
                 notchWidth: geo.notchWidth,
                 notchHeight: geo.notchHeight,
                 isPinned: state.isPinned,
                 onSelectAgy: { onSelectTab(.agy) },
+                onSelectTimer: { onSelectTab(.overview) },
                 onTogglePin: onTogglePin,
                 onQuit: onQuit
             )
@@ -322,7 +331,7 @@ struct NotchIslandView: View {
                         MemoryAndSwapCardView(metrics: metrics)
                             .frame(width: 222)
                             .frame(maxHeight: .infinity)
-                        OverviewBottomSectionView(metrics: metrics, portMonitor: portMonitor)
+                        OverviewBottomSectionView(metrics: metrics, portMonitor: portMonitor, focusTimer: focusTimer)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 case .agy:
@@ -333,7 +342,13 @@ struct NotchIslandView: View {
                         onEditingEnded: onTextEditingEnded
                     )
                 case .clipboard:
-                    ClipboardTabView(clipboard: clipboard)
+                    ClipboardTabView(
+                        clipboard: clipboard,
+                        onEditingActivated: onTextEditingActivated,
+                        onEditingEnded: onTextEditingEnded,
+                        onSendToShelf: onSendToShelf,
+                        onAskAgy: onAskAgyFromClipboard
+                    )
                 case .shelf:
                     FileShelfView(
                         store: fileShelf,
@@ -619,10 +634,12 @@ private struct TabSwitcherBar: View {
 private struct TopEarHeaderView: View {
     @ObservedObject var metrics: SystemMetricsMonitor
     @ObservedObject var agyMonitor: AntigravityMonitor
+    @ObservedObject var focusTimer: FocusTimerManager
     let notchWidth: CGFloat
     let notchHeight: CGFloat
     let isPinned: Bool
     let onSelectAgy: () -> Void
+    let onSelectTimer: () -> Void
     let onTogglePin: () -> Void
     let onQuit: () -> Void
 
@@ -672,6 +689,24 @@ private struct TopEarHeaderView: View {
                 }
                 .buttonStyle(.plain)
                 .help("查看 Antigravity 状态与对话")
+
+                if focusTimer.isActive {
+                    Button(action: onSelectTimer) {
+                        HStack(spacing: 3) {
+                            Image(systemName: focusTimer.isPaused ? "pause.fill" : "timer")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(focusTimer.isPaused ? Color(red: 1.0, green: 0.76, blue: 0.25) : Color(red: 0.34, green: 0.86, blue: 1.0))
+                            Text(focusTimer.formattedRemaining)
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.88))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color(red: 0.34, green: 0.86, blue: 1.0).opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看或控制专注倒计时")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -794,20 +829,53 @@ private struct MemoryAndSwapCardView: View {
             }
 
             // 2x2 Memory Breakdown Grid
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
+            VStack(spacing: 5) {
+                HStack(spacing: 6) {
                     miniStatTile(label: "App", value: SystemMetricsMonitor.formatBytes(snap.appBytes))
                     miniStatTile(label: "联动", value: SystemMetricsMonitor.formatBytes(snap.wiredBytes))
                 }
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     miniStatTile(label: "压缩", value: SystemMetricsMonitor.formatBytes(snap.compressedBytes))
                     miniStatTile(label: "缓存", value: SystemMetricsMonitor.formatBytes(snap.cachedBytes))
                 }
             }
 
-            Rectangle()
-                .fill(Color.white.opacity(0.07))
-                .frame(height: 0.6)
+            // Live CPU + Network Speed + Mini Memory Trend Sparkline
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.45, green: 0.80, blue: 1.0))
+                    Text("\(metrics.cpuUsagePercent)%")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.86))
+                }
+
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.28))
+
+                HStack(spacing: 2.5) {
+                    Text("↓\(SystemMetricsMonitor.formatSpeed(metrics.netDownloadBytesPerSec))")
+                        .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.62).opacity(0.88))
+                    Text("↑\(SystemMetricsMonitor.formatSpeed(metrics.netUploadBytesPerSec))")
+                        .foregroundStyle(Color(red: 0.50, green: 0.78, blue: 1.0).opacity(0.85))
+                }
+                .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                if metrics.history.count >= 2 {
+                    MemorySparklineView(points: metrics.history, color: pressureColor)
+                        .frame(width: 34, height: 14)
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.04))
+            )
 
             // Swap Row
             VStack(spacing: 5) {
@@ -932,15 +1000,17 @@ private struct MemoryAndSwapCardView: View {
     }
 }
 
-// MARK: - Overview Right Column: Top Memory Usage Ranking <-> Port Quick Inspector
+// MARK: - Overview Right Column: Top Memory Usage Ranking <-> Port Quick Inspector <-> Focus Timer
 private struct OverviewBottomSectionView: View {
     enum SubSection {
         case memoryRanking
         case ports
+        case timer
     }
 
     @ObservedObject var metrics: SystemMetricsMonitor
     @ObservedObject var portMonitor: PortMonitor
+    @ObservedObject var focusTimer: FocusTimerManager
     @State private var selected: SubSection = .memoryRanking
 
     var body: some View {
@@ -948,7 +1018,7 @@ private struct OverviewBottomSectionView: View {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
                     subTabPill(
-                        title: "内存占用排行",
+                        title: "内存排行",
                         icon: "flame.fill",
                         badge: metrics.topApps.isEmpty ? nil : "\(metrics.topApps.count)",
                         active: selected == .memoryRanking
@@ -958,13 +1028,22 @@ private struct OverviewBottomSectionView: View {
                     }
 
                     subTabPill(
-                        title: "端口速查",
+                        title: "端口",
                         icon: "network",
                         badge: portMonitor.ports.isEmpty ? nil : "\(portMonitor.ports.filter(\.isDevLikely).count)",
                         active: selected == .ports
                     ) {
                         selected = .ports
                         portMonitor.refresh()
+                    }
+
+                    subTabPill(
+                        title: "专注",
+                        icon: "timer",
+                        badge: focusTimer.isActive ? focusTimer.formattedRemaining : nil,
+                        active: selected == .timer
+                    ) {
+                        selected = .timer
                     }
                 }
 
@@ -984,10 +1063,13 @@ private struct OverviewBottomSectionView: View {
             }
             .padding(.horizontal, 2)
 
-            if selected == .memoryRanking {
+            switch selected {
+            case .memoryRanking:
                 TopAppsMemoryListView(metrics: metrics)
-            } else {
+            case .ports:
                 PortMonitorView(monitor: portMonitor)
+            case .timer:
+                FocusTimerView(timer: focusTimer)
             }
         }
         .frame(maxHeight: .infinity)
@@ -1018,9 +1100,40 @@ private struct OverviewBottomSectionView: View {
     }
 }
 
+private struct MemorySparklineView: View {
+    let points: [Double]
+    let color: Color
+
+    var body: some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let minVal = max(0, (points.min() ?? 0) - 0.08)
+            let maxVal = min(1, max(minVal + 0.12, (points.max() ?? 1) + 0.04))
+            let span = max(0.05, maxVal - minVal)
+
+            Path { path in
+                for (index, value) in points.enumerated() {
+                    let x = points.count > 1 ? w * CGFloat(index) / CGFloat(points.count - 1) : w
+                    let norm = min(max((value - minVal) / span, 0), 1)
+                    let y = h * (1.0 - CGFloat(norm))
+                    if index == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+            }
+            .stroke(color.opacity(0.9), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+        }
+    }
+}
+
 private struct TopAppsMemoryListView: View {
     @ObservedObject var metrics: SystemMetricsMonitor
     @State private var hoveredID: String?
+    @State private var armedQuitID: String?
+    @State private var disarmTask: Task<Void, Never>?
 
     var body: some View {
         if metrics.topApps.isEmpty {
@@ -1044,6 +1157,7 @@ private struct TopAppsMemoryListView: View {
                             app: app,
                             icon: metrics.icon(for: app),
                             isHovered: hoveredID == app.id,
+                            isQuitArmed: armedQuitID == app.id,
                             onHoverChanged: { hovering in
                                 if hovering {
                                     hoveredID = app.id
@@ -1051,7 +1165,23 @@ private struct TopAppsMemoryListView: View {
                                     hoveredID = nil
                                 }
                             },
-                            onQuit: { metrics.quitApp(app) }
+                            onQuit: {
+                                if armedQuitID == app.id {
+                                    disarmTask?.cancel()
+                                    armedQuitID = nil
+                                    metrics.quitApp(app)
+                                } else {
+                                    armedQuitID = app.id
+                                    disarmTask?.cancel()
+                                    disarmTask = Task {
+                                        try? await Task.sleep(for: .seconds(2.5))
+                                        guard !Task.isCancelled else { return }
+                                        if armedQuitID == app.id {
+                                            armedQuitID = nil
+                                        }
+                                    }
+                                }
+                            }
                         )
                     }
                 }
@@ -1065,6 +1195,7 @@ private struct AppMemoryRowView: View {
     let app: AppMemoryUsage
     let icon: NSImage
     let isHovered: Bool
+    let isQuitArmed: Bool
     let onHoverChanged: (Bool) -> Void
     let onQuit: () -> Void
 
@@ -1112,7 +1243,7 @@ private struct AppMemoryRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // Fixed-width trailing metrics / quit slot (zero layout shift on hover)
+            // Fixed-width trailing metrics / two-tap quit slot (zero layout shift on hover)
             HStack(spacing: 6) {
                 Text(SystemMetricsMonitor.formatBytes(app.bytes))
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
@@ -1123,26 +1254,38 @@ private struct AppMemoryRowView: View {
                     Text(app.percentText)
                         .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
                         .foregroundStyle(barColor.opacity(0.95))
-                        .opacity(isHovered && !app.isProtected ? 0 : 1)
+                        .opacity((isHovered || isQuitArmed) && !app.isProtected ? 0 : 1)
 
                     if !app.isProtected {
                         Button(action: onQuit) {
-                            Text("关闭")
+                            Text(isQuitArmed ? "确认?" : "关闭")
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(Color(red: 1.0, green: 0.44, blue: 0.48))
+                                .foregroundStyle(isQuitArmed ? Color.white : Color(red: 1.0, green: 0.44, blue: 0.48))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(
-                                    Capsule().fill(Color(red: 1.0, green: 0.30, blue: 0.36).opacity(0.22))
+                                    Capsule().fill(
+                                        isQuitArmed
+                                            ? Color(red: 1.0, green: 0.28, blue: 0.34).opacity(0.85)
+                                            : Color(red: 1.0, green: 0.30, blue: 0.36).opacity(0.22)
+                                    )
                                 )
                         }
                         .buttonStyle(.plain)
-                        .opacity(isHovered ? 1 : 0)
-                        .allowsHitTesting(isHovered)
-                        .help("优雅退出 \(app.name) 释放内存")
+                        .opacity((isHovered || isQuitArmed) ? 1 : 0)
+                        .allowsHitTesting(isHovered || isQuitArmed)
+                        .help(
+                            isQuitArmed
+                                ? (app.isCLIProcess && app.processCount > 1
+                                    ? "再次点击将终止全部 \(app.processCount) 个 \(app.name) 进程"
+                                    : "再次点击确认关闭 \(app.name)")
+                                : (app.isCLIProcess && app.processCount > 1
+                                    ? "将终止全部 \(app.processCount) 个 \(app.name) 进程（需点击两次确认）"
+                                    : "优雅退出 \(app.name) 释放内存")
+                        )
                     }
                 }
-                .frame(width: 42, alignment: .trailing)
+                .frame(width: 44, alignment: .trailing)
             }
         }
         .padding(.horizontal, 8)
@@ -1151,115 +1294,6 @@ private struct AppMemoryRowView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(isHovered ? Color.white.opacity(0.10) : Color.white.opacity(0.04))
         )
-        .onHover(perform: onHoverChanged)
-    }
-}
-
-// MARK: - Isolated Subview: Recent 10 Clipboard History Body
-private struct ClipboardListBodyView: View {
-    @ObservedObject var clipboard: ClipboardMonitor
-    @State private var hoveredID: UUID?
-
-    var body: some View {
-        if clipboard.items.isEmpty {
-            VStack(spacing: 4) {
-                Image(systemName: "clipboard")
-                    .font(.system(size: 18))
-                    .foregroundStyle(.white.opacity(0.22))
-                Text("复制任意文本、链接或文件后将自动记录")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.38))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.035))
-            )
-        } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 4) {
-                    ForEach(clipboard.items) { entry in
-                        ClipboardRowView(
-                            entry: entry,
-                            isHovered: hoveredID == entry.id,
-                            isCopied: clipboard.copiedItemID == entry.id,
-                            onHoverChanged: { hovering in
-                                if hovering {
-                                    hoveredID = entry.id
-                                } else if hoveredID == entry.id {
-                                    hoveredID = nil
-                                }
-                            },
-                            onSelect: { clipboard.copyToPasteboard(entry) },
-                            onDelete: { clipboard.remove(entry) }
-                        )
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-}
-
-private struct ClipboardRowView: View {
-    let entry: ClipboardEntry
-    let isHovered: Bool
-    let isCopied: Bool
-    let onHoverChanged: (Bool) -> Void
-    let onSelect: () -> Void
-    let onDelete: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(isCopied ? Color.green.opacity(0.22) : Color.white.opacity(0.07))
-                    .frame(width: 22, height: 22)
-
-                Image(systemName: isCopied ? "checkmark" : entry.systemImageName)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(isCopied ? Color(red: 0.28, green: 0.90, blue: 0.56) : .white.opacity(0.72))
-            }
-
-            Text(entry.preview)
-                .font(.system(size: 11.5, weight: .regular))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            ZStack(alignment: .trailing) {
-                Text(entry.relativeTimeString)
-                    .font(.system(size: 10, weight: .regular, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.38))
-                    .opacity(!isCopied && !isHovered ? 1 : 0)
-
-                Button(action: onDelete) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.65))
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.white.opacity(0.12)))
-                }
-                .buttonStyle(.plain)
-                .opacity(!isCopied && isHovered ? 1 : 0)
-                .allowsHitTesting(!isCopied && isHovered)
-
-                Text("已复制")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.28, green: 0.90, blue: 0.56))
-                    .opacity(isCopied ? 1 : 0)
-            }
-            .frame(width: 44, alignment: .trailing)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(isHovered ? Color.white.opacity(0.11) : Color.white.opacity(0.04))
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .onTapGesture(perform: onSelect)
         .onHover(perform: onHoverChanged)
     }
 }

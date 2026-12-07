@@ -39,6 +39,7 @@ final class IslandState: ObservableObject {
     @Published var activeAlert: AgyAlertEvent?
     @Published var activeSystemHUD: SystemHUDEvent?
     @Published var isExternalFileDragTargeted: Bool = false
+    @Published var isPreviewingAgyLive: Bool = false
     @Published var geometry: NotchGeometry
 
     var isExpanded: Bool { mode == .expanded }
@@ -71,6 +72,7 @@ final class NotchPanelController: NSObject {
     let agyChat: AntigravityChatService
     let portMonitor: PortMonitor
     let systemEventsMonitor: SystemEventsMonitor
+    let focusTimer: FocusTimerManager
 
     var liveNotchAnimationEnabled: Bool {
         didSet {
@@ -79,10 +81,33 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    var displayPlacementMode: DisplayPlacementMode {
+        didSet {
+            UserDefaults.standard.set(displayPlacementMode.rawValue, forKey: displayModeKey)
+            repositionForCurrentScreen()
+        }
+    }
+
+    var hoverDelayEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(hoverDelayEnabled, forKey: hoverDelayKey)
+        }
+    }
+
+    var pauseHoverInFullscreen: Bool {
+        didSet {
+            UserDefaults.standard.set(pauseHoverInFullscreen, forKey: fullscreenPauseKey)
+        }
+    }
+
     private let liveAnimKey = "com.dwh.NotchIsland.liveNotchAnimationEnabled"
+    private let displayModeKey = "com.dwh.NotchIsland.displayPlacementMode"
+    private let hoverDelayKey = "com.dwh.NotchIsland.hoverDelayEnabled"
+    private let fullscreenPauseKey = "com.dwh.NotchIsland.pauseHoverInFullscreen"
     private var panel: NonActivatingNotchPanel?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
+    private var openDelayWorkItem: DispatchWorkItem?
     private var closeDelayWorkItem: DispatchWorkItem?
     private var hideShellWorkItem: DispatchWorkItem?
     private var toastDismissWorkItem: DispatchWorkItem?
@@ -110,12 +135,32 @@ final class NotchPanelController: NSObject {
         agyMonitor: AntigravityMonitor,
         agyChat: AntigravityChatService,
         portMonitor: PortMonitor,
-        systemEventsMonitor: SystemEventsMonitor
+        systemEventsMonitor: SystemEventsMonitor,
+        focusTimer: FocusTimerManager
     ) {
         if UserDefaults.standard.object(forKey: liveAnimKey) == nil {
             self.liveNotchAnimationEnabled = true
         } else {
             self.liveNotchAnimationEnabled = UserDefaults.standard.bool(forKey: liveAnimKey)
+        }
+
+        if let savedMode = UserDefaults.standard.string(forKey: displayModeKey),
+           let parsed = DisplayPlacementMode(rawValue: savedMode) {
+            self.displayPlacementMode = parsed
+        } else {
+            self.displayPlacementMode = .builtInNotchPreferred
+        }
+
+        if UserDefaults.standard.object(forKey: hoverDelayKey) == nil {
+            self.hoverDelayEnabled = true
+        } else {
+            self.hoverDelayEnabled = UserDefaults.standard.bool(forKey: hoverDelayKey)
+        }
+
+        if UserDefaults.standard.object(forKey: fullscreenPauseKey) == nil {
+            self.pauseHoverInFullscreen = true
+        } else {
+            self.pauseHoverInFullscreen = UserDefaults.standard.bool(forKey: fullscreenPauseKey)
         }
 
         self.metricsMonitor = metricsMonitor
@@ -126,7 +171,8 @@ final class NotchPanelController: NSObject {
         self.agyChat = agyChat
         self.portMonitor = portMonitor
         self.systemEventsMonitor = systemEventsMonitor
-        self.state = IslandState(geometry: NotchGeometry.resolve())
+        self.focusTimer = focusTimer
+        self.state = IslandState(geometry: NotchGeometry.resolve(mode: displayPlacementMode))
         super.init()
 
         agyMonitor.onNewAlert = { [weak self] alert in
@@ -138,8 +184,20 @@ final class NotchPanelController: NSObject {
         systemEventsMonitor.onSystemEvent = { [weak self] event in
             self?.presentSystemHUD(event)
         }
+        focusTimer.onCompleted = { [weak self] label, mins in
+            let alert = AgyAlertEvent(
+                id: UUID().uuidString,
+                conversationId: "focus-timer-\(UUID().uuidString)",
+                kind: .success,
+                title: "\(label)完成",
+                subtitle: "已完成 \(mins) 分钟专注倒计时，休息一下吧",
+                workspace: "FocusTimer",
+                timestamp: Date().timeIntervalSince1970
+            )
+            self?.presentAlert(alert, bypassDedupe: true)
+        }
 
-        // Observe Antigravity running status to automatically show/hide Google Live Activity notch ears
+        // Observe Antigravity running status & Focus Timer to automatically show/hide Live Activity notch ears
         agyMonitor.$sessions
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -153,12 +211,26 @@ final class NotchPanelController: NSObject {
                 self?.syncLiveActivityState()
             }
             .store(in: &cancellables)
+
+        focusTimer.$isRunning
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncLiveActivityState()
+            }
+            .store(in: &cancellables)
+
+        focusTimer.$isPaused
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncLiveActivityState()
+            }
+            .store(in: &cancellables)
     }
 
     var shouldShowLiveActivity: Bool {
         if isPreviewingLiveActivity { return true }
         guard liveNotchAnimationEnabled else { return false }
-        return agyMonitor.isActivelyWorking || agyChat.isStreaming
+        return agyMonitor.isActivelyWorking || agyChat.isStreaming || focusTimer.isActive
     }
 
     func start() {
@@ -185,6 +257,7 @@ final class NotchPanelController: NSObject {
         }
         expandedPollTimer?.invalidate()
         expandedPollTimer = nil
+        openDelayWorkItem?.cancel()
         closeDelayWorkItem?.cancel()
         hideShellWorkItem?.cancel()
         toastDismissWorkItem?.cancel()
@@ -192,12 +265,18 @@ final class NotchPanelController: NSObject {
         inlineBannerClearWorkItem?.cancel()
         previewLiveEndWorkItem?.cancel()
         cancellables.removeAll()
+        agyMonitor.stop()
+        clipboardMonitor.stopMonitoring()
+        focusTimer.stop()
         agyChat.stopGeneration()
         notesStore.flushSave()
         panel?.orderOut(nil)
     }
 
     func openTab(_ tab: IslandTab, pin: Bool = true) {
+        if displayPlacementMode == .followMouseScreen {
+            repositionForCurrentScreen()
+        }
         state.activeTab = tab
         if pin {
             state.isPinned = true
@@ -206,7 +285,7 @@ final class NotchPanelController: NSObject {
         if state.mode != .expanded {
             expand()
         }
-        if tab != .notes && tab != .agy {
+        if tab != .notes && tab != .agy && tab != .clipboard {
             deactivateKeyboardFocus()
         }
     }
@@ -216,6 +295,9 @@ final class NotchPanelController: NSObject {
             state.isPinned = false
             collapse()
         } else {
+            if displayPlacementMode == .followMouseScreen {
+                repositionForCurrentScreen()
+            }
             state.isPinned = true
             expand()
         }
@@ -231,7 +313,7 @@ final class NotchPanelController: NSObject {
     func selectTab(_ tab: IslandTab) {
         state.activeTab = tab
         agyMonitor.setLiveTranscriptActive(state.mode == .expanded && tab == .agy)
-        if tab != .notes && tab != .agy {
+        if tab != .notes && tab != .agy && tab != .clipboard {
             deactivateKeyboardFocus()
         }
     }
@@ -281,6 +363,7 @@ final class NotchPanelController: NSObject {
     func previewGoogleLiveActivity() {
         previewLiveEndWorkItem?.cancel()
         isPreviewingLiveActivity = true
+        state.isPreviewingAgyLive = true
         if state.mode == .expanded || state.mode == .toast {
             state.isPinned = false
             collapse()
@@ -291,6 +374,7 @@ final class NotchPanelController: NSObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.isPreviewingLiveActivity = false
+                self.state.isPreviewingAgyLive = false
                 self.syncLiveActivityState()
             }
         }
@@ -586,6 +670,7 @@ final class NotchPanelController: NSObject {
             agyMonitor: agyMonitor,
             agyChat: agyChat,
             portMonitor: portMonitor,
+            focusTimer: focusTimer,
             onSelectTab: { [weak self] tab in self?.selectTab(tab) },
             onTogglePin: { [weak self] in self?.togglePin() },
             onQuit: { [weak self] in self?.onQuitRequested?() },
@@ -598,7 +683,17 @@ final class NotchPanelController: NSObject {
                 self?.setDraggingOutFromShelf(dragging)
             },
             onToastTap: { [weak self] in self?.handleToastAction() },
-            onToastDismiss: { [weak self] in self?.dismissToast() }
+            onToastDismiss: { [weak self] in self?.dismissToast() },
+            onSendToShelf: { [weak self] urls in
+                guard let self else { return }
+                self.fileShelfStore.addFiles(urls, announce: "已从剪贴板转存")
+                self.selectTab(.shelf)
+            },
+            onAskAgyFromClipboard: { [weak self] text in
+                guard let self else { return }
+                self.agyChat.stageDraftPrompt(text)
+                self.selectTab(.agy)
+            }
         )
 
         let hostingView = NSHostingView(rootView: rootView)
@@ -623,11 +718,35 @@ final class NotchPanelController: NSObject {
         }
     }
 
-    private func repositionForCurrentScreen() {
-        let newGeometry = NotchGeometry.resolve()
+    private func repositionForCurrentScreen(mouseLocation: NSPoint = NSEvent.mouseLocation) {
+        let newGeometry = NotchGeometry.resolve(mode: displayPlacementMode, mouseLocation: mouseLocation)
+        guard newGeometry != state.geometry else { return }
         state.geometry = newGeometry
         panel?.setFrame(newGeometry.panelFrame, display: true)
         panel?.orderFrontRegardless()
+    }
+
+    private func isFullscreenAppCoveringCurrentScreen() -> Bool {
+        guard pauseHoverInFullscreen else { return false }
+        let screenFrame = state.geometry.screenFrame
+        guard let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        for info in windowList {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
+                  let ownerPID = info[kCGWindowOwnerPID as String] as? Int32, ownerPID != myPID,
+                  let ownerName = info[kCGWindowOwnerName as String] as? String,
+                  ownerName != "Finder" && ownerName != "Dock" && ownerName != "Window Server",
+                  let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let w = boundsDict["Width"], let h = boundsDict["Height"] else {
+                continue
+            }
+            if w >= screenFrame.width - 2 && h >= screenFrame.height - 2 {
+                return true
+            }
+        }
+        return false
     }
 
     private func setupMouseTracking() {
@@ -717,6 +836,12 @@ final class NotchPanelController: NSObject {
     }
 
     private func handleMouseLocation(_ location: NSPoint) {
+        if displayPlacementMode == .followMouseScreen,
+           state.mode != .expanded,
+           !state.geometry.screenFrame.contains(location) {
+            repositionForCurrentScreen(mouseLocation: location)
+        }
+
         switch state.mode {
         case .expanded:
             if state.geometry.expandedHitRect.contains(location) {
@@ -731,15 +856,47 @@ final class NotchPanelController: NSObject {
         case .toast:
             guard NSEvent.pressedMouseButtons == 0 else { return }
             if state.geometry.collapsedTriggerRect.contains(location) {
-                expand()
+                scheduleHoverExpand()
+            } else {
+                cancelPendingHoverExpand()
             }
 
         case .liveActivity, .systemHUD, .collapsed:
             guard NSEvent.pressedMouseButtons == 0 else { return }
             if state.geometry.collapsedTriggerRect.contains(location) {
-                expand()
+                if !isFullscreenAppCoveringCurrentScreen() {
+                    scheduleHoverExpand()
+                }
+            } else {
+                cancelPendingHoverExpand()
             }
         }
+    }
+
+    private func scheduleHoverExpand() {
+        if !hoverDelayEnabled {
+            expand()
+            return
+        }
+        guard openDelayWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.openDelayWorkItem = nil
+                if self.state.mode != .expanded
+                    && NSEvent.pressedMouseButtons == 0
+                    && self.state.geometry.collapsedTriggerRect.contains(NSEvent.mouseLocation) {
+                    self.expand()
+                }
+            }
+        }
+        openDelayWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
+    }
+
+    private func cancelPendingHoverExpand() {
+        openDelayWorkItem?.cancel()
+        openDelayWorkItem = nil
     }
 
     private func scheduleCollapse() {
@@ -767,6 +924,8 @@ final class NotchPanelController: NSObject {
     }
 
     private func expand() {
+        openDelayWorkItem?.cancel()
+        openDelayWorkItem = nil
         closeDelayWorkItem?.cancel()
         closeDelayWorkItem = nil
         hideShellWorkItem?.cancel()

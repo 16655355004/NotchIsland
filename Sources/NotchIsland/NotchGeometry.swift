@@ -1,5 +1,17 @@
 import AppKit
 
+enum DisplayPlacementMode: String, CaseIterable {
+    case builtInNotchPreferred
+    case followMouseScreen
+
+    var displayName: String {
+        switch self {
+        case .builtInNotchPreferred: return "固定在内建刘海屏"
+        case .followMouseScreen: return "跟随鼠标所在屏幕"
+        }
+    }
+}
+
 struct NotchGeometry: Equatable {
     let screenFrame: NSRect
     let notchWidth: CGFloat
@@ -10,8 +22,8 @@ struct NotchGeometry: Equatable {
     let expandedWidth: CGFloat = 588
     let expandedHeight: CGFloat = 392
 
-    // Compact Live Activity Notch Ears dimensions (flanks physical camera notch while AGY runs)
-    var liveActivityWidth: CGFloat { notchWidth + 96 }
+    // Compact Live Activity Notch Ears dimensions (flanks physical camera notch while AGY or Focus Timer runs)
+    var liveActivityWidth: CGFloat { notchWidth + 116 }
     var liveActivityHeight: CGFloat { max(notchHeight, 34) }
 
     // Compact Alert Toast Pill dimensions (pops smoothly out of the notch on AGY events)
@@ -74,11 +86,25 @@ struct NotchGeometry: Equatable {
         )
     }
 
-    static func resolve(for preferredScreen: NSScreen? = nil) -> NotchGeometry {
-        let screen = preferredScreen
-            ?? NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
+    static func screenContaining(point: NSPoint) -> NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(point) }
+    }
+
+    static func resolve(
+        for preferredScreen: NSScreen? = nil,
+        mode: DisplayPlacementMode = .builtInNotchPreferred,
+        mouseLocation: NSPoint = NSEvent.mouseLocation
+    ) -> NotchGeometry {
+        let screen: NSScreen?
+        if let preferredScreen {
+            screen = preferredScreen
+        } else if mode == .followMouseScreen, let mouseScreen = screenContaining(point: mouseLocation) {
+            screen = mouseScreen
+        } else {
+            screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+        }
 
         guard let screen else {
             return NotchGeometry(

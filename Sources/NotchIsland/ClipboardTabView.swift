@@ -1,6 +1,112 @@
 import AppKit
 import SwiftUI
 
+// MARK: - Compact IME-Safe Search Field for Clipboard Filter
+private struct CompactSearchTextField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let onEditingActivated: () -> Void
+    let onEditingEnded: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> SearchInputTextField {
+        let field = SearchInputTextField()
+        field.delegate = context.coordinator
+        field.onMouseDownActivate = onEditingActivated
+        field.placeholderAttributedString = NSAttributedString(
+            string: placeholder,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 10.5),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.36)
+            ]
+        )
+        field.font = NSFont.systemFont(ofSize: 10.5)
+        field.textColor = NSColor.white.withAlphaComponent(0.92)
+        field.backgroundColor = .clear
+        field.drawsBackground = false
+        field.isBordered = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.stringValue = text
+        return field
+    }
+
+    func updateNSView(_ nsView: SearchInputTextField, context: Context) {
+        nsView.onMouseDownActivate = onEditingActivated
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: CompactSearchTextField
+
+        init(_ parent: CompactSearchTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onEditingActivated()
+        }
+
+        func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onEditingEnded()
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let tf = obj.object as? NSTextField else { return }
+            parent.text = tf.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.text = ""
+                parent.onEditingEnded()
+                control.window?.makeFirstResponder(nil)
+                return true
+            }
+            return false
+        }
+    }
+}
+
+private final class SearchInputTextField: NSTextField {
+    var onMouseDownActivate: (() -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDownActivate?()
+        super.mouseDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command, let chars = event.charactersIgnoringModifiers?.lowercased() {
+            switch chars {
+            case "a":
+                currentEditor()?.selectAll(nil)
+                return true
+            case "c":
+                NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+                return true
+            case "v":
+                NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
+                return true
+            case "x":
+                NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
+                return true
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
 struct ClipboardTabView: View {
     enum Filter: String, CaseIterable {
         case all = "全部"
@@ -11,20 +117,31 @@ struct ClipboardTabView: View {
     }
 
     @ObservedObject var clipboard: ClipboardMonitor
+    let onEditingActivated: () -> Void
+    let onEditingEnded: () -> Void
+    let onSendToShelf: ([URL]) -> Void
+    let onAskAgy: (String) -> Void
 
     @State private var filter: Filter = .all
+    @State private var searchQuery: String = ""
     @State private var hoveredID: UUID?
     @State private var selectedID: UUID?
 
     private var filteredItems: [ClipboardEntry] {
-        clipboard.items.filter { item in
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clipboard.items.filter { item in
+            let matchesCategory: Bool
             switch filter {
-            case .all: return true
-            case .pinned: return item.isPinned
-            case .text: return item.kind == .text
-            case .url: return item.kind == .url
-            case .file: return item.kind == .file || item.kind == .image
+            case .all: matchesCategory = true
+            case .pinned: matchesCategory = item.isPinned
+            case .text: matchesCategory = item.kind == .text
+            case .url: matchesCategory = item.kind == .url
+            case .file: matchesCategory = item.kind == .file || item.kind == .image
             }
+            guard matchesCategory else { return false }
+            guard !query.isEmpty else { return true }
+            return item.preview.localizedCaseInsensitiveContains(query)
+                || (item.fullText?.localizedCaseInsensitiveContains(query) ?? false)
         }
     }
 
@@ -43,23 +160,23 @@ struct ClipboardTabView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            // Top Filter & Action Bar
+        VStack(spacing: 7) {
+            // Top Filter + Search + Clear Bar
             HStack(spacing: 6) {
                 HStack(spacing: 3) {
                     ForEach(Filter.allCases, id: \.self) { f in
                         let selected = filter == f
                         Button(action: { filter = f }) {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 2.5) {
                                 if f == .pinned {
                                     Image(systemName: "star.fill")
-                                        .font(.system(size: 8))
+                                        .font(.system(size: 7.5))
                                         .foregroundStyle(selected ? Color(red: 1.0, green: 0.80, blue: 0.28) : .white.opacity(0.45))
                                 }
                                 Text(f.rawValue)
-                                    .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                    .font(.system(size: 9.5, weight: selected ? .semibold : .medium))
                                 if f == .all {
-                                    Text("\(clipboard.items.count)/\(clipboard.maxItems)")
+                                    Text("\(clipboard.items.count)")
                                         .font(.system(size: 8.5, weight: .semibold, design: .rounded).monospacedDigit())
                                         .opacity(0.7)
                                 } else if f == .pinned && pinnedCount > 0 {
@@ -69,7 +186,7 @@ struct ClipboardTabView: View {
                                 }
                             }
                             .foregroundStyle(selected ? .white : .white.opacity(0.52))
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
                             .background(
                                 Capsule().fill(selected ? Color.white.opacity(0.15) : Color.white.opacity(0.05))
@@ -79,23 +196,45 @@ struct ClipboardTabView: View {
                     }
                 }
 
-                Spacer()
+                // Inline Search Box
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.42))
 
-                HStack(spacing: 3) {
-                    Image(systemName: "internaldrive")
-                        .font(.system(size: 8.5))
-                    Text("自动持久化")
-                        .font(.system(size: 9))
+                    CompactSearchTextField(
+                        text: $searchQuery,
+                        placeholder: "搜索历史…",
+                        onEditingActivated: onEditingActivated,
+                        onEditingEnded: onEditingEnded
+                    )
+                    .frame(height: 16)
+
+                    if !searchQuery.isEmpty {
+                        Button(action: { searchQuery = "" }) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.white.opacity(0.48))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .foregroundStyle(.white.opacity(0.38))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .frame(maxWidth: .infinity)
+                .background(
+                    Capsule()
+                        .fill(Color.white.opacity(0.065))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.09), lineWidth: 0.5))
+                )
 
                 if !clipboard.items.isEmpty {
                     Button(action: { clipboard.clearUnpinned() }) {
                         Text(pinnedCount > 0 ? "清空未星标" : "清空")
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(.white.opacity(0.52))
                             .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
+                            .padding(.vertical, 3)
                             .background(Capsule().fill(Color.white.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
@@ -105,13 +244,17 @@ struct ClipboardTabView: View {
             // Main Widescreen 2-Column Content
             if filteredItems.isEmpty {
                 VStack(spacing: 6) {
-                    Image(systemName: filter == .pinned ? "star" : "doc.on.clipboard")
+                    Image(systemName: !searchQuery.isEmpty ? "magnifyingglass" : (filter == .pinned ? "star" : "doc.on.clipboard"))
                         .font(.system(size: 22))
                         .foregroundStyle(.white.opacity(0.24))
-                    Text(filter == .pinned ? "暂无星标置顶的剪贴板记录" : "复制任意文本、链接、文件或图片后将自动保存")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.45))
-                    Text("支持重启保留，点击星标可永久置顶不被新复制挤掉")
+                    Text(
+                        !searchQuery.isEmpty
+                            ? "未找到包含“\(searchQuery)”的剪贴板记录"
+                            : (filter == .pinned ? "暂无星标置顶的剪贴板记录" : "复制任意文本、链接、文件或图片后将自动保存")
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.45))
+                    Text("最多保存 \(clipboard.maxItems) 条 · 支持重启保留与星标置顶")
                         .font(.system(size: 10))
                         .foregroundStyle(.white.opacity(0.32))
                 }
@@ -153,16 +296,31 @@ struct ClipboardTabView: View {
                         }
                         .padding(.vertical, 1)
                     }
-                    .frame(width: 298)
+                    .frame(width: 294)
                     .frame(maxHeight: .infinity)
 
-                    // RIGHT COLUMN: Full scrollable content preview
+                    // RIGHT COLUMN: Full scrollable content preview + contextual actions
                     if let item = previewItem {
                         ClipboardPreviewPane(
                             entry: item,
+                            cachedImage: clipboard.cachedImage(for: item),
                             isCopied: clipboard.copiedItemID == item.id,
                             onCopy: { clipboard.copyToPasteboard(item) },
-                            onTogglePin: { clipboard.togglePin(item) }
+                            onTogglePin: { clipboard.togglePin(item) },
+                            onOpenURL: item.kind == .url ? { clipboard.openURL(for: item) } : nil,
+                            onSendToShelf: {
+                                if item.kind == .file, let urls = item.fileURLs, !urls.isEmpty {
+                                    onSendToShelf(urls)
+                                } else if item.kind == .image, let url = clipboard.imageURL(for: item) {
+                                    onSendToShelf([url])
+                                }
+                            },
+                            canSendToShelf: (item.kind == .file && !(item.fileURLs?.isEmpty ?? true)) || (item.kind == .image && clipboard.imageURL(for: item) != nil),
+                            onAskAgy: (item.kind == .text || item.kind == .url) ? {
+                                if let text = item.fullText, !text.isEmpty {
+                                    onAskAgy(text)
+                                }
+                            } : nil
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -266,9 +424,14 @@ private struct ClipboardManagerRow: View {
 
 private struct ClipboardPreviewPane: View {
     let entry: ClipboardEntry
+    let cachedImage: NSImage?
     let isCopied: Bool
     let onCopy: () -> Void
     let onTogglePin: () -> Void
+    let onOpenURL: (() -> Void)?
+    let onSendToShelf: () -> Void
+    let canSendToShelf: Bool
+    let onAskAgy: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -280,12 +443,38 @@ private struct ClipboardPreviewPane: View {
                 Text(entry.detailHint)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
 
                 Text("· \(entry.relativeTimeString)")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.white.opacity(0.40))
+                    .lineLimit(1)
 
                 Spacer()
+
+                if let onAskAgy {
+                    Button(action: onAskAgy) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.58, green: 0.66, blue: 1.0))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color(red: 0.45, green: 0.44, blue: 1.0).opacity(0.18)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("发送到 AGY 快捷对话")
+                }
+
+                if canSendToShelf {
+                    Button(action: onSendToShelf) {
+                        Image(systemName: "tray.and.arrow.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.42, green: 0.82, blue: 1.0))
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("转存到文件中转站")
+                }
 
                 Button(action: onTogglePin) {
                     Image(systemName: entry.isPinned ? "star.fill" : "star")
@@ -300,11 +489,11 @@ private struct ClipboardPreviewPane: View {
 
             // Inner scrollable full preview
             ScrollView(.vertical, showsIndicators: true) {
-                if entry.kind == .image, let data = entry.imageData, let nsImage = NSImage(data: data) {
+                if entry.kind == .image, let nsImage = cachedImage {
                     Image(nsImage: nsImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: 165)
+                        .frame(maxWidth: .infinity, maxHeight: 162)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 } else {
                     Text(entry.fullText ?? entry.preview)
@@ -317,26 +506,48 @@ private struct ClipboardPreviewPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Button(action: onCopy) {
-                HStack(spacing: 5) {
-                    Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(isCopied ? "已复制到剪贴板" : "复制内容")
-                        .font(.system(size: 11, weight: .semibold))
+            HStack(spacing: 6) {
+                Button(action: onCopy) {
+                    HStack(spacing: 5) {
+                        Image(systemName: isCopied ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(isCopied ? "已复制" : "复制内容")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(isCopied ? Color(red: 0.28, green: 0.92, blue: 0.60) : .white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(
+                                isCopied
+                                    ? Color(red: 0.18, green: 0.80, blue: 0.54).opacity(0.24)
+                                    : Color.white.opacity(0.12)
+                            )
+                    )
                 }
-                .foregroundStyle(isCopied ? Color(red: 0.28, green: 0.92, blue: 0.60) : .white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(
-                            isCopied
-                                ? Color(red: 0.18, green: 0.80, blue: 0.54).opacity(0.24)
-                                : Color.white.opacity(0.12)
+                .buttonStyle(.plain)
+
+                if let onOpenURL {
+                    Button(action: onOpenURL) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "safari")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("打开")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 1.0))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.18))
                         )
-                )
+                    }
+                    .buttonStyle(.plain)
+                    .help("在默认浏览器中打开此链接")
+                }
             }
-            .buttonStyle(.plain)
         }
         .padding(10)
         .background(

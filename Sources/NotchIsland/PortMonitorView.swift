@@ -5,6 +5,8 @@ struct PortMonitorView: View {
 
     @State private var devOnly: Bool = true
     @State private var hoveredID: String?
+    @State private var armedKillID: String?
+    @State private var disarmTask: Task<Void, Never>?
 
     private var filteredPorts: [ListeningPortEntry] {
         if devOnly {
@@ -97,6 +99,7 @@ struct PortMonitorView: View {
                                 entry: entry,
                                 isHovered: hoveredID == entry.id,
                                 isCopied: monitor.copiedPortID == entry.id,
+                                isKillArmed: armedKillID == entry.id,
                                 onHoverChanged: { hovering in
                                     if hovering {
                                         hoveredID = entry.id
@@ -105,7 +108,24 @@ struct PortMonitorView: View {
                                     }
                                 },
                                 onCopyURL: { monitor.copyURL(for: entry) },
-                                onKill: { monitor.killEntry(entry) }
+                                onOpenURL: { monitor.openURL(for: entry) },
+                                onKill: {
+                                    if armedKillID == entry.id {
+                                        disarmTask?.cancel()
+                                        armedKillID = nil
+                                        monitor.killEntry(entry)
+                                    } else {
+                                        armedKillID = entry.id
+                                        disarmTask?.cancel()
+                                        disarmTask = Task {
+                                            try? await Task.sleep(for: .seconds(2.5))
+                                            guard !Task.isCancelled else { return }
+                                            if armedKillID == entry.id {
+                                                armedKillID = nil
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         }
                     }
@@ -143,8 +163,10 @@ private struct PortEntryRow: View {
     let entry: ListeningPortEntry
     let isHovered: Bool
     let isCopied: Bool
+    let isKillArmed: Bool
     let onHoverChanged: (Bool) -> Void
     let onCopyURL: () -> Void
+    let onOpenURL: () -> Void
     let onKill: () -> Void
 
     var body: some View {
@@ -178,12 +200,22 @@ private struct PortEntryRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // Fixed-width trailing action buttons (zero layout shift on hover)
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
+                Button(action: onOpenURL) {
+                    Image(systemName: "safari")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 1.0).opacity(0.85))
+                        .frame(width: 21, height: 21)
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help("在浏览器中打开 \(entry.localURLString)")
+
                 Button(action: onCopyURL) {
                     Image(systemName: isCopied ? "checkmark" : "link")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(isCopied ? Color(red: 0.28, green: 0.90, blue: 0.56) : .white.opacity(0.6))
-                        .frame(width: 22, height: 22)
+                        .frame(width: 21, height: 21)
                         .background(Circle().fill(Color.white.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
@@ -193,25 +225,31 @@ private struct PortEntryRow: View {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 9))
                         .foregroundStyle(.white.opacity(0.28))
-                        .frame(width: 44, height: 22)
+                        .frame(width: 44, height: 21)
                         .help("系统关键进程受保护")
                 } else {
                     Button(action: onKill) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8.5, weight: .bold))
-                            Text("清理")
+                        HStack(spacing: 2.5) {
+                            if !isKillArmed {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            Text(isKillArmed ? "确认?" : "清理")
                                 .font(.system(size: 9.5, weight: .semibold))
                         }
-                        .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.48))
-                        .frame(width: 44, height: 22)
+                        .foregroundStyle(isKillArmed ? Color.white : Color(red: 1.0, green: 0.45, blue: 0.48))
+                        .frame(width: 44, height: 21)
                         .background(
                             Capsule()
-                                .fill(Color(red: 1.0, green: 0.30, blue: 0.35).opacity(isHovered ? 0.26 : 0.14))
+                                .fill(
+                                    isKillArmed
+                                        ? Color(red: 1.0, green: 0.28, blue: 0.34).opacity(0.85)
+                                        : Color(red: 1.0, green: 0.30, blue: 0.35).opacity(isHovered ? 0.26 : 0.14)
+                                )
                         )
                     }
                     .buttonStyle(.plain)
-                    .help("结束进程 PID \(entry.pid) 释放端口 :\(entry.port)")
+                    .help(isKillArmed ? "再次点击立即结束进程 PID \(entry.pid)" : "结束进程 PID \(entry.pid) 释放端口 :\(entry.port)")
                 }
             }
         }

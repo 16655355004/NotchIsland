@@ -2,6 +2,7 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let instanceGuard = SingleInstanceGuard()
     private var statusItem: NSStatusItem?
     private let metricsMonitor = SystemMetricsMonitor()
     private let clipboardMonitor = ClipboardMonitor()
@@ -11,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let agyChat = AntigravityChatService()
     private let portMonitor = PortMonitor()
     private let systemEventsMonitor = SystemEventsMonitor()
+    private let focusTimer = FocusTimerManager()
+    private let hotKeyManager = HotKeyManager()
     private let launchAtLogin = LaunchAtLoginManager()
     private var notchController: NotchPanelController?
 
@@ -21,8 +24,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var soundToggleMenuItem: NSMenuItem?
     private var liveAnimToggleMenuItem: NSMenuItem?
     private var systemEventsToggleMenuItem: NSMenuItem?
+    private var hotKeyToggleMenuItem: NSMenuItem?
+    private var followMouseScreenMenuItem: NSMenuItem?
+    private var hoverDelayMenuItem: NSMenuItem?
+    private var fullscreenPauseMenuItem: NSMenuItem?
+    private var hookSetupMenuItem: NSMenuItem?
+    private var timerQuickMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance enforcement: if another instance is already running, wake it up and exit cleanly.
+        guard instanceGuard.acquirePrimaryInstanceLock() else {
+            NSApp.terminate(nil)
+            return
+        }
+
         NSApp.setActivationPolicy(.accessory)
 
         let controller = NotchPanelController(
@@ -33,7 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             agyMonitor: agyMonitor,
             agyChat: agyChat,
             portMonitor: portMonitor,
-            systemEventsMonitor: systemEventsMonitor
+            systemEventsMonitor: systemEventsMonitor,
+            focusTimer: focusTimer
         )
         controller.onQuitRequested = {
             NSApp.terminate(nil)
@@ -41,11 +57,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller.start()
         self.notchController = controller
 
+        // Wake & expand existing island when user launches app a second time
+        instanceGuard.observeReopenRequests { [weak self] in
+            self?.notchController?.toggleManualExpand()
+        }
+
+        // Global zero-permission hotkeys
+        hotKeyManager.onAction = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .toggleIsland:
+                self.notchController?.toggleManualExpand()
+            case .openClipboard:
+                self.notchController?.openTab(.clipboard, pin: true)
+            case .openNotes:
+                self.notchController?.openTab(.notes, pin: true)
+            case .openAgy:
+                self.notchController?.openTab(.agy, pin: true)
+            }
+        }
+        hotKeyManager.start()
+
         setupStatusItem()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hotKeyManager.stop()
         notchController?.stop()
+        instanceGuard.release()
     }
 
     private func setupStatusItem() {
@@ -57,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             )
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "NotchIsland 灵动岛"
+            button.toolTip = "NotchIsland 灵动岛 (⌃⌥Space)"
         }
 
         let menu = NSMenu()
@@ -75,31 +114,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let toggle = NSMenuItem(title: "展开 / 固定灵动岛", action: #selector(toggleIsland), keyEquivalent: "i")
+        let toggle = NSMenuItem(title: "展开 / 固定灵动岛（⌃⌥Space）", action: #selector(toggleIsland), keyEquivalent: "i")
         toggle.target = self
         menu.addItem(toggle)
         self.toggleMenuItem = toggle
 
-        let openAgy = NSMenuItem(title: "打开 Antigravity 进度与对话", action: #selector(openAgyTab), keyEquivalent: "")
+        let openAgy = NSMenuItem(title: "Antigravity 进度与对话（⇧⌥A）", action: #selector(openAgyTab), keyEquivalent: "")
         openAgy.target = self
         menu.addItem(openAgy)
 
-        let openClipboard = NSMenuItem(title: "打开剪贴板历史", action: #selector(openClipboardTab), keyEquivalent: "")
+        let openClipboard = NSMenuItem(title: "剪贴板历史（⇧⌥V）", action: #selector(openClipboardTab), keyEquivalent: "")
         openClipboard.target = self
         menu.addItem(openClipboard)
 
-        let openShelf = NSMenuItem(title: "打开文件临时中转站", action: #selector(openShelfTab), keyEquivalent: "")
+        let openShelf = NSMenuItem(title: "文件临时中转站", action: #selector(openShelfTab), keyEquivalent: "")
         openShelf.target = self
         menu.addItem(openShelf)
 
-        let openNotes = NSMenuItem(title: "打开快捷便签", action: #selector(openNotesTab), keyEquivalent: "")
+        let openNotes = NSMenuItem(title: "快捷便签（⇧⌥N）", action: #selector(openNotesTab), keyEquivalent: "")
         openNotes.target = self
         menu.addItem(openNotes)
 
+        let quickTimer = NSMenuItem(title: "开始 25 分钟番茄专注", action: #selector(toggleQuickPomodoro), keyEquivalent: "")
+        quickTimer.target = self
+        menu.addItem(quickTimer)
+        self.timerQuickMenuItem = quickTimer
+
         menu.addItem(.separator())
 
-        // Preview alert toast submenu so user can test all 3 toast styles anytime
-        let previewItem = NSMenuItem(title: "预览灵动岛提醒效果", action: nil, keyEquivalent: "")
+        let hookItem = NSMenuItem(title: "一键配置 Antigravity 实时 Hook", action: #selector(installAgyHook), keyEquivalent: "")
+        hookItem.target = self
+        menu.addItem(hookItem)
+        self.hookSetupMenuItem = hookItem
+
+        // Preview alert toast submenu
+        let previewItem = NSMenuItem(title: "预览灵动岛动效与提醒", action: nil, keyEquivalent: "")
         let previewMenu = NSMenu()
         let testLive = NSMenuItem(title: "预览：运行中刘海 Google 动效", action: #selector(previewGoogleLive), keyEquivalent: "")
         testLive.target = self
@@ -129,25 +178,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        // Preferences submenu to keep the main menu clean
+        let prefsItem = NSMenuItem(title: "偏好设置", action: nil, keyEquivalent: "")
+        let prefsMenu = NSMenu()
+
+        let hotKeyItem = NSMenuItem(title: "启用全局快捷键（⌃⌥Space / ⇧⌥V/N/A）", action: #selector(toggleGlobalHotKeys), keyEquivalent: "")
+        hotKeyItem.target = self
+        prefsMenu.addItem(hotKeyItem)
+        self.hotKeyToggleMenuItem = hotKeyItem
+
+        let followScreenItem = NSMenuItem(title: "多屏时跟随鼠标所在屏幕", action: #selector(toggleFollowMouseScreen), keyEquivalent: "")
+        followScreenItem.target = self
+        prefsMenu.addItem(followScreenItem)
+        self.followMouseScreenMenuItem = followScreenItem
+
+        let hoverDelayItem = NSMenuItem(title: "顶部悬停防误触延迟（90ms）", action: #selector(toggleHoverDelay), keyEquivalent: "")
+        hoverDelayItem.target = self
+        prefsMenu.addItem(hoverDelayItem)
+        self.hoverDelayMenuItem = hoverDelayItem
+
+        let fullscreenItem = NSMenuItem(title: "全屏应用时暂停悬停展开", action: #selector(toggleFullscreenPause), keyEquivalent: "")
+        fullscreenItem.target = self
+        prefsMenu.addItem(fullscreenItem)
+        self.fullscreenPauseMenuItem = fullscreenItem
+
+        prefsMenu.addItem(.separator())
+
         let sysEventsItem = NSMenuItem(title: "系统实时动效（充电 / 耳机 / 音量）", action: #selector(toggleSystemEvents), keyEquivalent: "")
         sysEventsItem.target = self
-        menu.addItem(sysEventsItem)
+        prefsMenu.addItem(sysEventsItem)
         self.systemEventsToggleMenuItem = sysEventsItem
 
-        let liveAnimItem = NSMenuItem(title: "任务运行时显示刘海动效", action: #selector(toggleLiveNotchAnimation), keyEquivalent: "")
+        let liveAnimItem = NSMenuItem(title: "刘海两侧实时活动（AGY / 倒计时）", action: #selector(toggleLiveNotchAnimation), keyEquivalent: "")
         liveAnimItem.target = self
-        menu.addItem(liveAnimItem)
+        prefsMenu.addItem(liveAnimItem)
         self.liveAnimToggleMenuItem = liveAnimItem
 
         let soundItem = NSMenuItem(title: "提醒提示音", action: #selector(toggleAlertSound), keyEquivalent: "")
         soundItem.target = self
-        menu.addItem(soundItem)
+        prefsMenu.addItem(soundItem)
         self.soundToggleMenuItem = soundItem
+
+        prefsMenu.addItem(.separator())
 
         let loginItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.target = self
-        menu.addItem(loginItem)
+        prefsMenu.addItem(loginItem)
         self.launchAtLoginMenuItem = loginItem
+
+        prefsItem.submenu = prefsMenu
+        menu.addItem(prefsItem)
 
         menu.addItem(.separator())
 
@@ -168,28 +248,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         metricsMonitor.refresh()
         launchAtLogin.refreshStatus()
+        agyMonitor.checkHookStatus()
 
         let snap = metricsMonitor.snapshot
         let memStr = "\(snap.usagePercent)% (\(SystemMetricsMonitor.formatBytes(snap.usedBytes)))"
         let swapStr = SystemMetricsMonitor.formatBytes(snap.swapUsedBytes)
-        summaryMenuItem?.title = "内存 \(memStr) · Swap \(swapStr)"
+        summaryMenuItem?.title = "内存 \(memStr) · CPU \(metricsMonitor.cpuUsagePercent)% · Swap \(swapStr)"
 
         if let session = agyMonitor.primarySession {
             agySummaryMenuItem?.title = "Antigravity: \(session.status.displayLabel) · \(session.workspace)"
         } else {
-            agySummaryMenuItem?.title = "Antigravity: 待命中"
+            agySummaryMenuItem?.title = agyMonitor.isHookConfigured ? "Antigravity: 待命中（Hook 已就绪）" : "Antigravity: 未配置 Hook"
         }
 
         if let isExpanded = notchController?.state.isExpanded, isExpanded {
-            toggleMenuItem?.title = "收起灵动岛"
+            toggleMenuItem?.title = "收起灵动岛（⌃⌥Space）"
         } else {
-            toggleMenuItem?.title = "展开 / 固定灵动岛"
+            toggleMenuItem?.title = "展开 / 固定灵动岛（⌃⌥Space）"
         }
+
+        if focusTimer.isActive {
+            timerQuickMenuItem?.title = "专注计时中 \(focusTimer.formattedRemaining)（点击重置）"
+        } else {
+            timerQuickMenuItem?.title = "开始 25 分钟番茄专注"
+        }
+
+        hookSetupMenuItem?.title = agyMonitor.isHookConfigured
+            ? "重新同步 Antigravity 实时 Hook ✓"
+            : "一键配置 Antigravity 实时 Hook"
 
         launchAtLoginMenuItem?.state = launchAtLogin.isEnabled ? .on : .off
         soundToggleMenuItem?.state = agyMonitor.soundEnabled ? .on : .off
         liveAnimToggleMenuItem?.state = (notchController?.liveNotchAnimationEnabled ?? true) ? .on : .off
         systemEventsToggleMenuItem?.state = systemEventsMonitor.isEnabled ? .on : .off
+        hotKeyToggleMenuItem?.state = hotKeyManager.isEnabled ? .on : .off
+        followMouseScreenMenuItem?.state = (notchController?.displayPlacementMode == .followMouseScreen) ? .on : .off
+        hoverDelayMenuItem?.state = (notchController?.hoverDelayEnabled ?? true) ? .on : .off
+        fullscreenPauseMenuItem?.state = (notchController?.pauseHoverInFullscreen ?? true) ? .on : .off
     }
 
     @objc private func toggleIsland() {
@@ -204,6 +299,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notchController?.openTab(.clipboard, pin: true)
     }
 
+    @objc private func openShelfTab() {
+        notchController?.openTab(.shelf, pin: true)
+    }
+
+    @objc private func openNotesTab() {
+        notchController?.openTab(.notes, pin: true)
+    }
+
+    @objc private func toggleQuickPomodoro() {
+        if focusTimer.isActive {
+            focusTimer.reset()
+        } else {
+            focusTimer.start(minutes: 25)
+        }
+    }
+
+    @objc private func installAgyHook() {
+        agyMonitor.installHook()
+        notchController?.openTab(.agy, pin: true)
+    }
+
     @objc private func previewGoogleLive() {
         notchController?.previewGoogleLiveActivity()
     }
@@ -212,12 +328,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notchController?.liveNotchAnimationEnabled.toggle()
     }
 
-    @objc private func openShelfTab() {
-        notchController?.openTab(.shelf, pin: true)
+    @objc private func toggleGlobalHotKeys() {
+        hotKeyManager.isEnabled.toggle()
     }
 
-    @objc private func openNotesTab() {
-        notchController?.openTab(.notes, pin: true)
+    @objc private func toggleFollowMouseScreen() {
+        guard let controller = notchController else { return }
+        controller.displayPlacementMode = controller.displayPlacementMode == .followMouseScreen
+            ? .builtInNotchPreferred
+            : .followMouseScreen
+    }
+
+    @objc private func toggleHoverDelay() {
+        notchController?.hoverDelayEnabled.toggle()
+    }
+
+    @objc private func toggleFullscreenPause() {
+        notchController?.pauseHoverInFullscreen.toggle()
     }
 
     @objc private func previewSuccessToast() {

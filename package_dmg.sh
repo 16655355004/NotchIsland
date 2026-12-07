@@ -3,7 +3,7 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="NotchIsland"
-VERSION="1.0.0"
+VERSION="1.1.0"
 APP_BUNDLE="${PROJECT_DIR}/${APP_NAME}.app"
 ICON_ICNS="${PROJECT_DIR}/Assets/AppIcon.icns"
 DMG_FINAL="${PROJECT_DIR}/${APP_NAME}-${VERSION}.dmg"
