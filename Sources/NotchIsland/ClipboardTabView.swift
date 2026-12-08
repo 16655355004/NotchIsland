@@ -125,7 +125,13 @@ struct ClipboardTabView: View {
     @State private var filter: Filter = .all
     @State private var searchQuery: String = ""
     @State private var hoveredID: UUID?
-    @State private var selectedID: UUID?
+    @State private var activePreviewID: UUID?
+    @State private var loadedPreviewImage: NSImage?
+    @State private var loadedPreviewImageEntryID: UUID?
+
+    private let rowHeight: CGFloat = 34
+    private let rowSpacing: CGFloat = 4
+    private let listTopPadding: CGFloat = 1
 
     private var filteredItems: [ClipboardEntry] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,10 +152,7 @@ struct ClipboardTabView: View {
     }
 
     private var previewItem: ClipboardEntry? {
-        if let hid = hoveredID, let item = filteredItems.first(where: { $0.id == hid }) {
-            return item
-        }
-        if let sid = selectedID, let item = filteredItems.first(where: { $0.id == sid }) {
+        if let aid = activePreviewID, let item = filteredItems.first(where: { $0.id == aid }) {
             return item
         }
         return filteredItems.first
@@ -268,42 +271,70 @@ struct ClipboardTabView: View {
                         )
                 )
             } else {
+                let currentItems = filteredItems
+                let currentPreview = previewItem
                 HStack(alignment: .top, spacing: 10) {
-                    // LEFT COLUMN: Scrollable history list
+                    // LEFT COLUMN: Scrollable history list with continuous AppKit coordinate hit-testing
+                    // (immune to SwiftUI .onHover misses in non-activating panels & momentum scrolls)
                     ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(spacing: 4) {
-                            ForEach(filteredItems) { entry in
+                        LazyVStack(spacing: rowSpacing) {
+                            ForEach(currentItems) { entry in
                                 ClipboardManagerRow(
                                     entry: entry,
                                     isHovered: hoveredID == entry.id,
-                                    isSelected: previewItem?.id == entry.id,
+                                    isSelected: currentPreview?.id == entry.id,
                                     isCopied: clipboard.copiedItemID == entry.id,
-                                    onHoverChanged: { hovering in
-                                        if hovering {
-                                            hoveredID = entry.id
-                                        } else if hoveredID == entry.id {
-                                            hoveredID = nil
-                                        }
-                                    },
                                     onSelect: {
-                                        selectedID = entry.id
+                                        activePreviewID = entry.id
                                         clipboard.copyToPasteboard(entry)
                                     },
                                     onTogglePin: { clipboard.togglePin(entry) },
                                     onDelete: { clipboard.remove(entry) }
                                 )
+                                .frame(height: rowHeight)
                             }
                         }
-                        .padding(.vertical, 1)
+                        .padding(.vertical, listTopPadding)
+                        .background(
+                            ClipboardListPointerTracker(
+                                itemCount: currentItems.count,
+                                rowStride: rowHeight + rowSpacing,
+                                topPadding: listTopPadding
+                            ) { hitIndex in
+                                if let hitIndex, hitIndex >= 0, hitIndex < currentItems.count {
+                                    let hitID = currentItems[hitIndex].id
+                                    if hoveredID != hitID {
+                                        hoveredID = hitID
+                                    }
+                                    if activePreviewID != hitID {
+                                        activePreviewID = hitID
+                                    }
+                                } else {
+                                    // Clear row hover buttons when pointer leaves left column,
+                                    // while preserving `activePreviewID` so moving right to interact never jumps back to row 1!
+                                    if hoveredID != nil {
+                                        hoveredID = nil
+                                    }
+                                }
+                            }
+                        )
                     }
                     .frame(width: 294)
                     .frame(maxHeight: .infinity)
 
-                    // RIGHT COLUMN: Full scrollable content preview + contextual actions
-                    if let item = previewItem {
+                    // RIGHT COLUMN: Full scrollable content preview + contextual actions (async off-main image decode)
+                    if let item = currentPreview {
+                        let resolvedImage: NSImage? = {
+                            if item.kind != .image { return nil }
+                            if let mem = clipboard.cachedImageInMemory(for: item) {
+                                return mem
+                            }
+                            return loadedPreviewImageEntryID == item.id ? loadedPreviewImage : nil
+                        }()
+
                         ClipboardPreviewPane(
                             entry: item,
-                            cachedImage: clipboard.cachedImage(for: item),
+                            cachedImage: resolvedImage,
                             isCopied: clipboard.copiedItemID == item.id,
                             onCopy: { clipboard.copyToPasteboard(item) },
                             onTogglePin: { clipboard.togglePin(item) },
@@ -329,6 +360,25 @@ struct ClipboardTabView: View {
                             }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .task(id: item.id) {
+                            guard item.kind == .image else {
+                                loadedPreviewImage = nil
+                                loadedPreviewImageEntryID = nil
+                                return
+                            }
+                            if let mem = clipboard.cachedImageInMemory(for: item) {
+                                loadedPreviewImage = mem
+                                loadedPreviewImageEntryID = item.id
+                                return
+                            }
+                            // Brief settle when whipping rapidly across many uncached images
+                            try? await Task.sleep(for: .milliseconds(35))
+                            guard !Task.isCancelled else { return }
+                            let decoded = await clipboard.loadImageAsync(for: item)
+                            guard !Task.isCancelled else { return }
+                            loadedPreviewImage = decoded
+                            loadedPreviewImageEntryID = item.id
+                        }
                     }
                 }
             }
@@ -342,7 +392,6 @@ private struct ClipboardManagerRow: View {
     let isHovered: Bool
     let isSelected: Bool
     let isCopied: Bool
-    let onHoverChanged: (Bool) -> Void
     let onSelect: () -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
@@ -424,7 +473,206 @@ private struct ClipboardManagerRow: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .onTapGesture(perform: onSelect)
-        .onHover(perform: onHoverChanged)
+    }
+}
+
+// MARK: - ActiveAlways AppKit Pointer & Scroll Hit-Tracker (Zero missed hovers in non-activating panels)
+private struct ClipboardListPointerTracker: NSViewRepresentable {
+    let itemCount: Int
+    let rowStride: CGFloat
+    let topPadding: CGFloat
+    let onHitIndexChanged: (Int?) -> Void
+
+    func makeNSView(context: Context) -> PointerTrackerNSView {
+        let view = PointerTrackerNSView()
+        view.itemCount = itemCount
+        view.rowStride = rowStride
+        view.topPadding = topPadding
+        view.onHitIndexChanged = onHitIndexChanged
+        return view
+    }
+
+    func updateNSView(_ nsView: PointerTrackerNSView, context: Context) {
+        let countChanged = nsView.itemCount != itemCount
+        nsView.itemCount = itemCount
+        nsView.rowStride = rowStride
+        nsView.topPadding = topPadding
+        nsView.onHitIndexChanged = onHitIndexChanged
+        if countChanged {
+            nsView.recomputeHitIndex(forceNotify: false)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: PointerTrackerNSView, coordinator: ()) {
+        nsView.teardownMonitors()
+    }
+}
+
+private final class PointerTrackerNSView: NSView {
+    var itemCount: Int = 0
+    var rowStride: CGFloat = 38
+    var topPadding: CGFloat = 1
+    var onHitIndexChanged: ((Int?) -> Void)?
+
+    private var trackingArea: NSTrackingArea?
+    nonisolated(unsafe) private var localMoveMonitor: Any?
+    nonisolated(unsafe) private var globalMoveMonitor: Any?
+    nonisolated(unsafe) private var scrollBoundsObserver: NSObjectProtocol?
+    private var observedClipView: NSClipView?
+    private var lastReportedIndex: Int?
+    private var hasReportedOnce = false
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitors()
+            attachScrollObserverIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.attachScrollObserverIfNeeded()
+                self?.recomputeHitIndex(forceNotify: false)
+            }
+        } else {
+            teardownMonitors()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+        attachScrollObserverIfNeeded()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        recomputeHitIndex(forceNotify: false)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        recomputeHitIndex(forceNotify: false)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        reportIndex(nil)
+    }
+
+    func recomputeHitIndex(forceNotify: Bool) {
+        guard let window, window.isVisible, itemCount > 0, rowStride > 0 else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let screenPt = NSEvent.mouseLocation
+        let winPt = window.convertPoint(fromScreen: screenPt)
+        let localPt = convert(winPt, from: nil)
+
+        guard visibleRect.contains(localPt) else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let adjustedY = localPt.y - topPadding
+        guard adjustedY >= 0 else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let idx = Int(floor(adjustedY / rowStride))
+        if idx >= 0 && idx < itemCount {
+            reportIndex(idx, force: forceNotify)
+        } else {
+            reportIndex(nil, force: forceNotify)
+        }
+    }
+
+    private func reportIndex(_ index: Int?, force: Bool = false) {
+        if !force && hasReportedOnce && index == lastReportedIndex {
+            return
+        }
+        hasReportedOnce = true
+        lastReportedIndex = index
+        onHitIndexChanged?(index)
+    }
+
+    private func installMonitors() {
+        if localMoveMonitor == nil {
+            localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .scrollWheel]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.recomputeHitIndex(forceNotify: false)
+                }
+                return event
+            }
+        }
+        if globalMoveMonitor == nil {
+            globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .scrollWheel]) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.recomputeHitIndex(forceNotify: false)
+                }
+            }
+        }
+    }
+
+    private func attachScrollObserverIfNeeded() {
+        guard let clipView = enclosingScrollView?.contentView, clipView !== observedClipView else {
+            return
+        }
+        if let obs = scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            scrollBoundsObserver = nil
+        }
+        observedClipView = clipView
+        clipView.postsBoundsChangedNotifications = true
+        scrollBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.recomputeHitIndex(forceNotify: false)
+            }
+        }
+    }
+
+    func teardownMonitors() {
+        if let localMoveMonitor {
+            NSEvent.removeMonitor(localMoveMonitor)
+            self.localMoveMonitor = nil
+        }
+        if let globalMoveMonitor {
+            NSEvent.removeMonitor(globalMoveMonitor)
+            self.globalMoveMonitor = nil
+        }
+        if let scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(scrollBoundsObserver)
+            self.scrollBoundsObserver = nil
+        }
+        observedClipView = nil
+    }
+
+    deinit {
+        if let localMoveMonitor {
+            NSEvent.removeMonitor(localMoveMonitor)
+        }
+        if let globalMoveMonitor {
+            NSEvent.removeMonitor(globalMoveMonitor)
+        }
+        if let scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(scrollBoundsObserver)
+        }
     }
 }
 
@@ -446,6 +694,9 @@ private struct ClipboardPreviewPane: View {
     @State private var ocrText: String?
     @State private var ocrError: String?
     @State private var ocrCopiedFeedback: Bool = false
+    @State private var expandedFullTextEntryID: UUID?
+
+    private let previewTextSoftLimit = 3200
 
     private var activeOCRText: String? {
         ocrEntryID == entry.id ? ocrText : nil
@@ -568,13 +819,41 @@ private struct ClipboardPreviewPane: View {
                             )
                         }
                     }
+                } else if entry.kind == .image {
+                    VStack(spacing: 6) {
+                        ProgressView()
+                            .scaleEffect(0.6)
+                        Text("加载图片预览…")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.42))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 120)
                 } else {
-                    Text(entry.fullText ?? entry.preview)
-                        .font(.system(size: 11, design: entry.kind == .url ? .monospaced : .default))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    let rawFull = entry.fullText ?? entry.preview
+                    let isLong = rawFull.count > previewTextSoftLimit
+                    let showAll = !isLong || expandedFullTextEntryID == entry.id
+                    let renderedText = showAll ? rawFull : (String(rawFull.prefix(previewTextSoftLimit)) + "…")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(renderedText)
+                            .font(.system(size: 11, design: entry.kind == .url ? .monospaced : .default))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if isLong && !showAll {
+                            Button(action: { expandedFullTextEntryID = entry.id }) {
+                                Text("展开全部（共 \(rawFull.count) 字）")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.48, green: 0.80, blue: 1.0))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.14)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

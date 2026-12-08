@@ -391,7 +391,7 @@ struct GoogleNotchLiveActivityView: View {
                             : agyMonitor.primarySession?.model
                         let activeBrand = AIBrand.resolve(modelName: activeModel)
                         let pulse = 1.0 + 0.055 * sin(phase.truncatingRemainder(dividingBy: 3600.0) * 2.8)
-                        ZStack(alignment: .bottomTrailing) {
+                        HStack(alignment: .bottom, spacing: 2) {
                             if let brandLogo = BrandLogoLoader.logo(for: activeBrand) {
                                 Image(nsImage: brandLogo)
                                     .resizable()
@@ -405,15 +405,9 @@ struct GoogleNotchLiveActivityView: View {
 
                             if agyMonitor.activeSessionCount > 1 {
                                 Text("\(agyMonitor.activeSessionCount)")
-                                    .font(.system(size: 7, weight: .heavy, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .frame(width: 11, height: 11)
-                                    .background(
-                                        Circle()
-                                            .fill(Color(red: 0.22, green: 0.56, blue: 1.0))
-                                            .overlay(Circle().stroke(Color.black, lineWidth: 1))
-                                    )
-                                    .offset(x: 4, y: 3)
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(Color.white.opacity(0.92))
+                                    .offset(y: 1)
                             }
                         }
                     } else {

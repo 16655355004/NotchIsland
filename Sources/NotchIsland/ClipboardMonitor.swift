@@ -135,6 +135,35 @@ final class ClipboardMonitor: ObservableObject {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Fast O(1) memory-only cache lookup (never blocks main thread with disk I/O).
+    func cachedImageInMemory(for entry: ClipboardEntry) -> NSImage? {
+        guard entry.kind == .image else { return nil }
+        return imageCache.object(forKey: entry.id as NSUUID)
+    }
+
+    /// Asynchronously loads & decodes a clipboard image off the main thread, caching it in bounded RAM.
+    func loadImageAsync(for entry: ClipboardEntry) async -> NSImage? {
+        guard entry.kind == .image else { return nil }
+        let key = entry.id as NSUUID
+        if let cached = imageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = imageURL(for: entry) else { return nil }
+
+        let decoded: NSImage? = await Task.detached(priority: .userInitiated) {
+            guard let img = NSImage(contentsOf: url) else { return nil }
+            // Pre-warm CGImage backing off main thread so SwiftUI draws with zero frame drop
+            _ = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            return img
+        }.value
+
+        if let decoded {
+            let estimatedCost = max(1, Int(decoded.size.width * decoded.size.height * 4))
+            imageCache.setObject(decoded, forKey: key, cost: estimatedCost)
+        }
+        return decoded
+    }
+
     func cachedImage(for entry: ClipboardEntry) -> NSImage? {
         guard entry.kind == .image else { return nil }
         let key = entry.id as NSUUID

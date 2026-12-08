@@ -136,6 +136,7 @@ final class NotchPanelController: NSObject {
     private var inlineBannerClearWorkItem: DispatchWorkItem?
     private var previewLiveEndWorkItem: DispatchWorkItem?
     private var expandedPollTimer: Timer?
+    private var expandedActivityToken: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
@@ -292,6 +293,7 @@ final class NotchPanelController: NSObject {
         workspaceObservers.removeAll()
         expandedPollTimer?.invalidate()
         expandedPollTimer = nil
+        endExpandedActivityAssertion()
         openDelayWorkItem?.cancel()
         closeDelayWorkItem?.cancel()
         hideShellWorkItem?.cancel()
@@ -1219,6 +1221,7 @@ final class NotchPanelController: NSObject {
 
         panel?.orderFrontRegardless()
         panel?.ignoresMouseEvents = false
+        beginExpandedActivityAssertion()
         metricsMonitor.setActive(true)
         services.selectionMonitor.refreshTrustStatus()
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
@@ -1277,6 +1280,7 @@ final class NotchPanelController: NSObject {
         systemHUDDismissWorkItem = nil
         expandedPollTimer?.invalidate()
         expandedPollTimer = nil
+        endExpandedActivityAssertion()
 
         deactivateKeyboardFocus()
         notesStore.flushSave()
@@ -1295,6 +1299,21 @@ final class NotchPanelController: NSObject {
             }
         } else {
             retractToCompletelyHidden()
+        }
+    }
+
+    private func beginExpandedActivityAssertion() {
+        guard expandedActivityToken == nil else { return }
+        expandedActivityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "NotchIsland expanded interactive panel"
+        )
+    }
+
+    private func endExpandedActivityAssertion() {
+        if let token = expandedActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            expandedActivityToken = nil
         }
     }
 }
