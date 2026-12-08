@@ -94,9 +94,9 @@ struct AlertToastBannerView: View {
                         .lineLimit(1)
 
                     Text(alert.subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.white.opacity(0.66))
-                        .lineLimit(1)
+                        .font(.system(size: 10.2))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(alert.kind == .approval ? 2 : 1)
                         .truncationMode(.tail)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

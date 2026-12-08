@@ -131,8 +131,20 @@ struct NotchIslandView: View {
         isUsingHaloStyle ? geo.liveActivityHaloHeight : geo.liveActivityHeight
     }
 
-    private var currentWidth: CGFloat {
+    /// Defensive display mode: never render an empty systemHUD or toast shell if its payload is already cleared.
+    private var effectiveMode: IslandMode {
         switch state.mode {
+        case .systemHUD:
+            return state.activeSystemHUD != nil ? .systemHUD : .collapsed
+        case .toast:
+            return (state.activeAlert != nil || state.activeDownload != nil) ? .toast : .collapsed
+        default:
+            return state.mode
+        }
+    }
+
+    private var currentWidth: CGFloat {
+        switch effectiveMode {
         case .collapsed: return geo.notchWidth
         case .liveActivity: return currentLiveActivityWidth
         case .systemHUD: return geo.systemHUDWidth
@@ -142,7 +154,7 @@ struct NotchIslandView: View {
     }
 
     private var currentHeight: CGFloat {
-        switch state.mode {
+        switch effectiveMode {
         case .collapsed: return geo.notchHeight
         case .liveActivity: return currentLiveActivityHeight
         case .systemHUD: return geo.systemHUDHeight
@@ -152,7 +164,7 @@ struct NotchIslandView: View {
     }
 
     private var currentShape: DynamicNotchShape {
-        switch state.mode {
+        switch effectiveMode {
         case .collapsed: return DynamicNotchShape(topShoulderRadius: 4, bottomCornerRadius: 8)
         case .liveActivity:
             return isUsingHaloStyle
@@ -165,7 +177,7 @@ struct NotchIslandView: View {
     }
 
     private var currentBorderShape: DynamicNotchBorderShape {
-        switch state.mode {
+        switch effectiveMode {
         case .collapsed: return DynamicNotchBorderShape(topShoulderRadius: 4, bottomCornerRadius: 8)
         case .liveActivity:
             return isUsingHaloStyle
@@ -178,7 +190,7 @@ struct NotchIslandView: View {
     }
 
     private var shellBorderColor: Color {
-        if state.mode == .toast {
+        if effectiveMode == .toast {
             if state.activeDownload != nil {
                 return IslandTheme.blue.opacity(0.48)
             }
@@ -186,17 +198,17 @@ struct NotchIslandView: View {
                 return IslandTheme.color(for: alert.kind).opacity(0.48)
             }
         }
-        if state.mode == .systemHUD, let hud = state.activeSystemHUD {
+        if effectiveMode == .systemHUD, let hud = state.activeSystemHUD {
             return systemHUDAccentColor(hud.kind).opacity(0.32)
         }
-        if state.mode == .liveActivity {
+        if effectiveMode == .liveActivity {
             return isNeedsApproval ? IslandTheme.amber.opacity(0.55) : Color.white.opacity(0.08)
         }
-        return Color.white.opacity(state.mode == .collapsed ? 0.0 : 0.14)
+        return Color.white.opacity(effectiveMode == .collapsed ? 0.0 : 0.14)
     }
 
     private var shellGlowColor: Color {
-        if state.mode == .toast {
+        if effectiveMode == .toast {
             if state.activeDownload != nil {
                 return IslandTheme.blue.opacity(0.28)
             }
@@ -204,17 +216,17 @@ struct NotchIslandView: View {
                 return IslandTheme.color(for: alert.kind).opacity(0.30)
             }
         }
-        if state.mode == .systemHUD, let hud = state.activeSystemHUD {
+        if effectiveMode == .systemHUD, let hud = state.activeSystemHUD {
             return systemHUDAccentColor(hud.kind).opacity(0.20)
         }
-        if state.mode == .liveActivity {
+        if effectiveMode == .liveActivity {
             return isNeedsApproval ? IslandTheme.amber.opacity(0.32) : Color.clear
         }
         return Color.clear
     }
 
     private var shellShadowRadius: CGFloat {
-        switch state.mode {
+        switch effectiveMode {
         case .collapsed, .expanded:
             return 0
         case .liveActivity:
@@ -225,7 +237,7 @@ struct NotchIslandView: View {
     }
 
     private var shellShadowYOffset: CGFloat {
-        switch state.mode {
+        switch effectiveMode {
         case .collapsed, .expanded:
             return 0
         case .liveActivity:
@@ -318,7 +330,7 @@ struct NotchIslandView: View {
                 }
                 .clipShape(currentShape)
                 .overlay {
-                    if state.isShellVisible && state.mode == .liveActivity && isUsingHaloStyle {
+                    if state.isShellVisible && effectiveMode == .liveActivity && isUsingHaloStyle {
                         NotchHaloProgressOverlay(
                             agyMonitor: services.agyMonitor,
                             agyChat: services.agyChat,
@@ -329,7 +341,7 @@ struct NotchIslandView: View {
                         )
                     } else {
                         currentBorderShape
-                            .stroke(shellBorderColor, lineWidth: (state.mode == .toast || (state.mode == .liveActivity && isNeedsApproval)) ? 1.0 : 0.75)
+                            .stroke(shellBorderColor, lineWidth: (effectiveMode == .toast || (effectiveMode == .liveActivity && isNeedsApproval)) ? 1.0 : 0.75)
                     }
                 }
                 .shadow(
@@ -339,7 +351,7 @@ struct NotchIslandView: View {
                     y: shellShadowYOffset
                 )
                 .opacity(state.isShellVisible ? 1.0 : 0.0)
-                .allowsHitTesting(state.mode == .expanded || state.mode == .toast)
+                .allowsHitTesting(effectiveMode == .expanded || effectiveMode == .toast)
         }
         .frame(width: geo.panelWidth, height: geo.panelHeight, alignment: .top)
     }

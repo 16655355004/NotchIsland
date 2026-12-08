@@ -130,13 +130,17 @@ final class NotchPanelController: NSObject {
     private var localKeyMonitor: Any?
     private var openDelayWorkItem: DispatchWorkItem?
     private var closeDelayWorkItem: DispatchWorkItem?
+    private var pendingModeTransitionWorkItem: DispatchWorkItem?
     private var hideShellWorkItem: DispatchWorkItem?
+    private var orderOutWorkItem: DispatchWorkItem?
     private var toastDismissWorkItem: DispatchWorkItem?
     private var systemHUDDismissWorkItem: DispatchWorkItem?
     private var inlineBannerClearWorkItem: DispatchWorkItem?
     private var previewLiveEndWorkItem: DispatchWorkItem?
     private var expandedPollTimer: Timer?
-    private var expandedActivityToken: NSObjectProtocol?
+    private var interactiveActivityToken: NSObjectProtocol?
+    private var isStatusMenuOpen = false
+    private var cachedFullscreenResult: (value: Bool, timestamp: Date)?
     private var screenObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
@@ -293,10 +297,13 @@ final class NotchPanelController: NSObject {
         workspaceObservers.removeAll()
         expandedPollTimer?.invalidate()
         expandedPollTimer = nil
-        endExpandedActivityAssertion()
+        isStatusMenuOpen = false
+        endInteractiveActivityAssertion()
         openDelayWorkItem?.cancel()
         closeDelayWorkItem?.cancel()
+        pendingModeTransitionWorkItem?.cancel()
         hideShellWorkItem?.cancel()
+        orderOutWorkItem?.cancel()
         toastDismissWorkItem?.cancel()
         systemHUDDismissWorkItem?.cancel()
         inlineBannerClearWorkItem?.cancel()
@@ -344,6 +351,16 @@ final class NotchPanelController: NSObject {
             }
             state.isPinned = true
             expand()
+        }
+    }
+
+    func setStatusMenuOpen(_ open: Bool) {
+        isStatusMenuOpen = open
+        if open {
+            cancelPendingHoverExpand()
+            syncInteractiveActivityAssertion()
+        } else {
+            syncInteractiveActivityAssertion()
         }
     }
 
@@ -397,6 +414,7 @@ final class NotchPanelController: NSObject {
 
     // MARK: - Google Live Activity Notch Ears Control
     func syncLiveActivityState() {
+        guard pendingModeTransitionWorkItem == nil else { return }
         guard state.mode == .collapsed || state.mode == .liveActivity else { return }
 
         if shouldShowLiveActivity {
@@ -434,16 +452,21 @@ final class NotchPanelController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5.5, execute: endWork)
     }
 
-    private func enterLiveActivity() {
+    private func transitionShell(
+        to targetMode: IslandMode,
+        animation: Animation,
+        ignoresMouseEvents: Bool
+    ) {
+        pendingModeTransitionWorkItem?.cancel()
+        pendingModeTransitionWorkItem = nil
         hideShellWorkItem?.cancel()
         hideShellWorkItem = nil
-        toastDismissWorkItem?.cancel()
-        toastDismissWorkItem = nil
-        state.activeAlert = nil
-        state.activeDownload = nil
+        orderOutWorkItem?.cancel()
+        orderOutWorkItem = nil
 
+        panel?.ignoresMouseEvents = ignoresMouseEvents
         panel?.orderFrontRegardless()
-        panel?.ignoresMouseEvents = true
+        syncInteractiveActivityAssertion(forceActive: targetMode != .collapsed && targetMode != .liveActivity)
 
         if !state.isShellVisible {
             var transaction = Transaction()
@@ -451,24 +474,53 @@ final class NotchPanelController: NSObject {
             withTransaction(transaction) {
                 state.isShellVisible = true
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state.isShellVisible, self.state.mode == .collapsed else { return }
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-                    self.state.mode = .liveActivity
+            let transitionWork = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingModeTransitionWorkItem = nil
+                    guard self.state.isShellVisible else { return }
+                    withAnimation(animation) {
+                        self.state.mode = targetMode
+                    }
                 }
             }
-        } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                state.mode = .liveActivity
+            pendingModeTransitionWorkItem = transitionWork
+            DispatchQueue.main.async(execute: transitionWork)
+        } else if state.mode != targetMode {
+            withAnimation(animation) {
+                state.mode = targetMode
             }
         }
     }
 
+    private func enterLiveActivity() {
+        toastDismissWorkItem?.cancel()
+        toastDismissWorkItem = nil
+        systemHUDDismissWorkItem?.cancel()
+        systemHUDDismissWorkItem = nil
+        state.activeAlert = nil
+        state.activeDownload = nil
+        state.activeSystemHUD = nil
+
+        let animation: Animation = state.isShellVisible
+            ? .spring(response: 0.34, dampingFraction: 0.82)
+            : .spring(response: 0.36, dampingFraction: 0.80)
+        transitionShell(to: .liveActivity, animation: animation, ignoresMouseEvents: true)
+    }
+
     private func retractToCompletelyHidden() {
+        pendingModeTransitionWorkItem?.cancel()
+        pendingModeTransitionWorkItem = nil
         hideShellWorkItem?.cancel()
         hideShellWorkItem = nil
+        orderOutWorkItem?.cancel()
+        orderOutWorkItem = nil
 
         panel?.ignoresMouseEvents = true
+
+        // Keep App Nap suppressed until the retract spring + fade-out + orderOut complete
+        // so background CoreAnimation / SwiftUI commits never freeze mid-collapse.
+        syncInteractiveActivityAssertion(forceActive: true)
 
         withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
             state.mode = .collapsed
@@ -484,6 +536,18 @@ final class NotchPanelController: NSObject {
                     self.state.activeDownload = nil
                     self.state.activeSystemHUD = nil
                 }
+
+                let orderOutWork = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.orderOutWorkItem = nil
+                        guard !self.state.isShellVisible && self.state.mode == .collapsed else { return }
+                        self.panel?.orderOut(nil)
+                        self.syncInteractiveActivityAssertion()
+                    }
+                }
+                self.orderOutWorkItem = orderOutWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10, execute: orderOutWork)
             }
         }
         hideShellWorkItem = hideWork
@@ -507,32 +571,14 @@ final class NotchPanelController: NSObject {
 
         closeDelayWorkItem?.cancel()
         closeDelayWorkItem = nil
-        hideShellWorkItem?.cancel()
-        hideShellWorkItem = nil
         systemHUDDismissWorkItem?.cancel()
         systemHUDDismissWorkItem = nil
 
         state.activeSystemHUD = event
-        panel?.orderFrontRegardless()
-        panel?.ignoresMouseEvents = true
-
-        if !state.isShellVisible {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                state.isShellVisible = true
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state.isShellVisible, self.state.mode != .expanded else { return }
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                    self.state.mode = .systemHUD
-                }
-            }
-        } else if state.mode != .systemHUD {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                state.mode = .systemHUD
-            }
-        }
+        let animation: Animation = state.isShellVisible
+            ? .spring(response: 0.28, dampingFraction: 0.82)
+            : .spring(response: 0.30, dampingFraction: 0.80)
+        transitionShell(to: .systemHUD, animation: animation, ignoresMouseEvents: true)
 
         let dismissWork = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
@@ -595,34 +641,16 @@ final class NotchPanelController: NSObject {
 
         closeDelayWorkItem?.cancel()
         closeDelayWorkItem = nil
-        hideShellWorkItem?.cancel()
-        hideShellWorkItem = nil
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
         systemHUDDismissWorkItem?.cancel()
         systemHUDDismissWorkItem = nil
         state.activeSystemHUD = nil
 
-        panel?.orderFrontRegardless()
-        panel?.ignoresMouseEvents = false
-
-        if !state.isShellVisible {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                state.isShellVisible = true
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state.isShellVisible, self.state.mode != .expanded else { return }
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                    self.state.mode = .toast
-                }
-            }
-        } else {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
-                state.mode = .toast
-            }
-        }
+        let animation: Animation = state.isShellVisible
+            ? .spring(response: 0.32, dampingFraction: 0.80)
+            : .spring(response: 0.34, dampingFraction: 0.78)
+        transitionShell(to: .toast, animation: animation, ignoresMouseEvents: false)
 
         scheduleToastDismiss(after: alert.kind.displayDuration)
     }
@@ -659,34 +687,16 @@ final class NotchPanelController: NSObject {
 
         closeDelayWorkItem?.cancel()
         closeDelayWorkItem = nil
-        hideShellWorkItem?.cancel()
-        hideShellWorkItem = nil
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
         systemHUDDismissWorkItem?.cancel()
         systemHUDDismissWorkItem = nil
         state.activeSystemHUD = nil
 
-        panel?.orderFrontRegardless()
-        panel?.ignoresMouseEvents = false
-
-        if !state.isShellVisible {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                state.isShellVisible = true
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state.isShellVisible, self.state.mode != .expanded else { return }
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                    self.state.mode = .toast
-                }
-            }
-        } else {
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
-                state.mode = .toast
-            }
-        }
+        let animation: Animation = state.isShellVisible
+            ? .spring(response: 0.32, dampingFraction: 0.80)
+            : .spring(response: 0.34, dampingFraction: 0.78)
+        transitionShell(to: .toast, animation: animation, ignoresMouseEvents: false)
 
         scheduleToastDismiss(after: 6.5)
     }
@@ -881,7 +891,11 @@ final class NotchPanelController: NSObject {
         panel.contentView = hostingView
 
         panel.setFrame(geometry.panelFrame, display: true)
-        panel.orderFrontRegardless()
+        if state.isShellVisible {
+            panel.orderFrontRegardless()
+        } else {
+            panel.orderOut(nil)
+        }
         self.panel = panel
     }
 
@@ -984,13 +998,21 @@ final class NotchPanelController: NSObject {
         guard newGeometry != state.geometry else { return }
         state.geometry = newGeometry
         panel?.setFrame(newGeometry.panelFrame, display: true)
-        panel?.orderFrontRegardless()
+        if state.isShellVisible {
+            panel?.orderFrontRegardless()
+        }
     }
 
     private func isFullscreenAppCoveringCurrentScreen() -> Bool {
         guard pauseHoverInFullscreen else { return false }
+        let now = Date()
+        if let cached = cachedFullscreenResult, now.timeIntervalSince(cached.timestamp) < 0.8 {
+            return cached.value
+        }
+
         let screenFrame = state.geometry.screenFrame
         guard let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            cachedFullscreenResult = (false, now)
             return false
         }
         let myPID = ProcessInfo.processInfo.processIdentifier
@@ -1004,9 +1026,11 @@ final class NotchPanelController: NSObject {
                 continue
             }
             if w >= screenFrame.width - 2 && h >= screenFrame.height - 2 {
+                cachedFullscreenResult = (true, now)
                 return true
             }
         }
+        cachedFullscreenResult = (false, now)
         return false
     }
 
@@ -1023,16 +1047,22 @@ final class NotchPanelController: NSObject {
             matching: [.mouseMoved, .leftMouseUp]
         ) { [weak self] event in
             MainActor.assumeIsolated {
-                self?.handleMouseLocation(NSEvent.mouseLocation)
+                guard let self, !self.isStatusMenuOpen else { return }
+                self.handleMouseLocation(NSEvent.mouseLocation)
             }
             return event
         }
     }
 
     private func handleGlobalMouseEvent(_ event: NSEvent) {
+        // Never burn main-thread cycles while the native macOS status bar NSMenu is open
+        guard !isStatusMenuOpen else { return }
+
         let location = NSEvent.mouseLocation
 
         if event.type == .leftMouseDown {
+            // Snapshot drag pasteboard once at drag start (never on mouseMoved!)
+            lastIdleDragChangeCount = NSPasteboard(name: .drag).changeCount
             if state.mode == .expanded && isEditingText && !state.geometry.expandedHitRect.contains(location) {
                 deactivateKeyboardFocus()
                 if !state.isPinned {
@@ -1043,9 +1073,12 @@ final class NotchPanelController: NSObject {
         }
 
         if event.type == .leftMouseUp {
+            let wasDragging = isDraggingExternalFiles
             isDraggingExternalFiles = false
             state.isExternalFileDragTargeted = false
-            lastIdleDragChangeCount = NSPasteboard(name: .drag).changeCount
+            if wasDragging {
+                lastIdleDragChangeCount = NSPasteboard(name: .drag).changeCount
+            }
             handleMouseLocation(location)
             return
         }
@@ -1072,11 +1105,9 @@ final class NotchPanelController: NSObject {
             return
         }
 
-        if NSEvent.pressedMouseButtons == 0 {
-            if isDraggingExternalFiles {
-                isDraggingExternalFiles = false
-                state.isExternalFileDragTargeted = false
-            }
+        if isDraggingExternalFiles && NSEvent.pressedMouseButtons == 0 {
+            isDraggingExternalFiles = false
+            state.isExternalFileDragTargeted = false
             lastIdleDragChangeCount = NSPasteboard(name: .drag).changeCount
         }
 
@@ -1125,9 +1156,7 @@ final class NotchPanelController: NSObject {
         case .liveActivity, .systemHUD, .collapsed:
             guard NSEvent.pressedMouseButtons == 0 else { return }
             if state.geometry.collapsedTriggerRect.contains(location) {
-                if !isFullscreenAppCoveringCurrentScreen() {
-                    scheduleHoverExpand()
-                }
+                scheduleHoverExpand()
             } else {
                 cancelPendingHoverExpand()
             }
@@ -1136,7 +1165,9 @@ final class NotchPanelController: NSObject {
 
     private func scheduleHoverExpand() {
         if !hoverDelayEnabled {
-            expand()
+            if !isFullscreenAppCoveringCurrentScreen() {
+                expand()
+            }
             return
         }
         guard openDelayWorkItem == nil else { return }
@@ -1144,9 +1175,11 @@ final class NotchPanelController: NSObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.openDelayWorkItem = nil
-                if self.state.mode != .expanded
+                if !self.isStatusMenuOpen
+                    && self.state.mode != .expanded
                     && NSEvent.pressedMouseButtons == 0
-                    && self.state.geometry.collapsedTriggerRect.contains(NSEvent.mouseLocation) {
+                    && self.state.geometry.collapsedTriggerRect.contains(NSEvent.mouseLocation)
+                    && !self.isFullscreenAppCoveringCurrentScreen() {
                     self.expand()
                 }
             }
@@ -1189,8 +1222,6 @@ final class NotchPanelController: NSObject {
         openDelayWorkItem = nil
         closeDelayWorkItem?.cancel()
         closeDelayWorkItem = nil
-        hideShellWorkItem?.cancel()
-        hideShellWorkItem = nil
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
         systemHUDDismissWorkItem?.cancel()
@@ -1219,9 +1250,6 @@ final class NotchPanelController: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: clearWork)
         }
 
-        panel?.orderFrontRegardless()
-        panel?.ignoresMouseEvents = false
-        beginExpandedActivityAssertion()
         metricsMonitor.setActive(true)
         services.selectionMonitor.refreshTrustStatus()
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
@@ -1232,23 +1260,11 @@ final class NotchPanelController: NSObject {
             }
         }
 
-        if !state.isShellVisible {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                state.isShellVisible = true
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.state.isShellVisible else { return }
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                    self.state.mode = .expanded
-                }
-            }
-        } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
-                state.mode = .expanded
-            }
-        }
+        transitionShell(
+            to: .expanded,
+            animation: .spring(response: 0.34, dampingFraction: 0.78),
+            ignoresMouseEvents: false
+        )
 
         expandedPollTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
@@ -1272,15 +1288,18 @@ final class NotchPanelController: NSObject {
     private func collapse() {
         closeDelayWorkItem?.cancel()
         closeDelayWorkItem = nil
+        pendingModeTransitionWorkItem?.cancel()
+        pendingModeTransitionWorkItem = nil
         hideShellWorkItem?.cancel()
         hideShellWorkItem = nil
+        orderOutWorkItem?.cancel()
+        orderOutWorkItem = nil
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
         systemHUDDismissWorkItem?.cancel()
         systemHUDDismissWorkItem = nil
         expandedPollTimer?.invalidate()
         expandedPollTimer = nil
-        endExpandedActivityAssertion()
 
         deactivateKeyboardFocus()
         notesStore.flushSave()
@@ -1294,26 +1313,40 @@ final class NotchPanelController: NSObject {
             // Smoothly morph directly into Google Live Activity notch ears while AGY is still running
             state.activeAlert = nil
             state.activeDownload = nil
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
-                state.mode = .liveActivity
-            }
+            state.activeSystemHUD = nil
+            transitionShell(
+                to: .liveActivity,
+                animation: .spring(response: 0.30, dampingFraction: 0.86),
+                ignoresMouseEvents: true
+            )
         } else {
             retractToCompletelyHidden()
         }
     }
 
-    private func beginExpandedActivityAssertion() {
-        guard expandedActivityToken == nil else { return }
-        expandedActivityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-            reason: "NotchIsland expanded interactive panel"
-        )
+    private func syncInteractiveActivityAssertion(forceActive: Bool? = nil) {
+        let needsActiveAnimation = forceActive
+            ?? (state.mode == .expanded
+                || state.mode == .systemHUD
+                || state.mode == .toast
+                || hideShellWorkItem != nil
+                || orderOutWorkItem != nil)
+        if needsActiveAnimation || isStatusMenuOpen {
+            if interactiveActivityToken == nil {
+                interactiveActivityToken = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+                    reason: "NotchIsland interactive HUD or transient animation"
+                )
+            }
+        } else {
+            endInteractiveActivityAssertion()
+        }
     }
 
-    private func endExpandedActivityAssertion() {
-        if let token = expandedActivityToken {
+    private func endInteractiveActivityAssertion() {
+        if let token = interactiveActivityToken {
             ProcessInfo.processInfo.endActivity(token)
-            expandedActivityToken = nil
+            interactiveActivityToken = nil
         }
     }
 }

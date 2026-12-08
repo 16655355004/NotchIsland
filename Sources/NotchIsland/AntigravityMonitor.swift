@@ -143,6 +143,28 @@ struct AgyTranscriptEntry: Identifiable, Equatable {
     let timeLabel: String
 }
 
+struct AgyChangedFile: Identifiable, Equatable, Sendable {
+    let path: String
+    let editCount: Int
+    let isCreated: Bool
+
+    var id: String { path }
+    var fileName: String { URL(fileURLWithPath: path).lastPathComponent }
+    var url: URL { URL(fileURLWithPath: path) }
+}
+
+struct AgyBackgroundTaskLog: Equatable, Sendable {
+    let sessionID: String
+    let fileName: String
+    let logURL: URL
+    let tailLines: [String]
+    let updatedAt: Date
+
+    var isRecentlyActive: Bool {
+        Date().timeIntervalSince(updatedAt) <= 18
+    }
+}
+
 struct AgyTranscriptSnapshot: Equatable {
     let sessionID: String
     let steps: [AgyStepItem]
@@ -150,7 +172,11 @@ struct AgyTranscriptSnapshot: Equatable {
     let latestThinking: String
     let latestModel: String
     let latestTokens: Int
+    let latestInputTokens: Int
+    let latestOutputTokens: Int
+    let latestCacheReadTokens: Int
     let latestTurnStartedAt: TimeInterval?
+    let changedFiles: [AgyChangedFile]
     let entries: [AgyTranscriptEntry]
 
     var doneStepCount: Int {
@@ -163,11 +189,76 @@ struct AgyTranscriptSnapshot: Equatable {
     }
 
     var formattedTokens: String {
-        guard latestTokens > 0 else { return "" }
-        if latestTokens >= 1000 {
-            return String(format: "%.1fk tok", Double(latestTokens) / 1000.0)
+        Self.formatTokenCount(latestTokens)
+    }
+
+    var cacheHitPercent: Int? {
+        guard latestInputTokens >= 500, latestCacheReadTokens > 0 else { return nil }
+        let pct = Int((Double(latestCacheReadTokens) / Double(latestInputTokens) * 100.0).rounded())
+        return min(100, max(0, pct))
+    }
+
+    var isHighContext: Bool {
+        latestInputTokens >= 160_000
+    }
+
+    var formattedModelBadge: String {
+        Self.humanizeModelName(latestModel)
+    }
+
+    var tokenBreakdownTooltip: String {
+        var parts: [String] = []
+        if latestInputTokens > 0 {
+            parts.append("输入 \(Self.formatTokenCount(latestInputTokens))")
         }
-        return "\(latestTokens) tok"
+        if let pct = cacheHitPercent {
+            parts.append("缓存命中 \(Self.formatTokenCount(latestCacheReadTokens)) (\(pct)%)")
+        }
+        if latestOutputTokens > 0 {
+            parts.append("输出 \(Self.formatTokenCount(latestOutputTokens))")
+        }
+        if isHighContext {
+            parts.append("上下文偏高，可用 /compact 压缩")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func formatTokenCount(_ count: Int) -> String {
+        guard count > 0 else { return "" }
+        if count >= 1_000_000 {
+            return String(format: "%.2fM", Double(count) / 1_000_000.0)
+        }
+        if count >= 1000 {
+            return String(format: "%.1fk", Double(count) / 1000.0)
+        }
+        return "\(count)"
+    }
+
+    static func humanizeModelName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let tokens = trimmed
+            .replacingOccurrences(of: "_", with: "-")
+            .split(separator: "-")
+            .map(String.init)
+        var out: [String] = []
+        for token in tokens {
+            let lower = token.lowercased()
+            if lower == "preview" || lower == "exp" || lower == "latest" || lower == "thinking" {
+                continue
+            }
+            if token.allSatisfy({ $0.isNumber }) && token.count >= 6 {
+                // Skip date suffixes like 20260514
+                continue
+            }
+            if lower == "gpt" {
+                out.append("GPT")
+            } else {
+                out.append(token.prefix(1).uppercased() + token.dropFirst())
+            }
+        }
+        let joined = out.prefix(3).joined(separator: " ")
+        return joined.isEmpty ? trimmed : joined
     }
 }
 
@@ -214,6 +305,7 @@ final class AntigravityMonitor: ObservableObject {
     @Published private(set) var sessions: [AgySessionStatus] = []
     @Published var selectedSessionID: String?
     @Published private(set) var activeTranscript: AgyTranscriptSnapshot?
+    @Published private(set) var activeBackgroundLog: AgyBackgroundTaskLog?
     @Published private(set) var copiedEntryID: String?
     @Published private(set) var isHookConfigured: Bool = false
     @Published private(set) var hookStatusMessage: String?
@@ -234,6 +326,7 @@ final class AntigravityMonitor: ObservableObject {
     private var transcriptPollTimer: Timer?
     private var lastTranscriptPath: String?
     private var lastTranscriptModDate: Date?
+    private var lastTaskLogFingerprint: String?
     private var isLiveTranscriptPolling = false
     private var dirSource: DispatchSourceFileSystemObject?
     private var dirFD: Int32 = -1
@@ -399,8 +492,16 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     func refreshSelectedTranscript(force: Bool = false) {
-        guard let session = displayedSession,
-              let url = session.resolvedTranscriptURL else {
+        guard let session = displayedSession else {
+            if activeTranscript != nil { activeTranscript = nil }
+            if activeBackgroundLog != nil { activeBackgroundLog = nil }
+            return
+        }
+
+        // Independently refresh live background command tail log (pure read-only tail of tasks/task-*.log)
+        refreshBackgroundTaskLogIfNeeded(for: session, force: force)
+
+        guard let url = session.resolvedTranscriptURL else {
             if activeTranscript != nil {
                 activeTranscript = nil
             }
@@ -431,6 +532,102 @@ final class AntigravityMonitor: ObservableObject {
                 self.activeTranscript = parsed
             }
         }
+    }
+
+    private func refreshBackgroundTaskLogIfNeeded(for session: AgySessionStatus, force: Bool) {
+        let sessionID = session.id
+        guard !sessionID.isEmpty, sessionID != "default" else {
+            if activeBackgroundLog != nil { activeBackgroundLog = nil }
+            return
+        }
+
+        let tasksDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/brain/\(sessionID)/.system_generated/tasks", isDirectory: true)
+
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: tasksDir,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            if activeBackgroundLog != nil { activeBackgroundLog = nil }
+            return
+        }
+
+        let candidates: [(url: URL, mod: Date, size: Int)] = files.compactMap { url in
+            guard url.pathExtension.lowercased() == "log" else { return nil }
+            guard let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+                  let mod = vals.contentModificationDate else { return nil }
+            return (url, mod, vals.fileSize ?? 0)
+        }
+
+        guard let newest = candidates.max(by: { $0.mod < $1.mod }) else {
+            if activeBackgroundLog != nil { activeBackgroundLog = nil }
+            return
+        }
+
+        // Only display when a task log is active/recent (or session is explicitly waiting on a background task)
+        let age = Date().timeIntervalSince(newest.mod)
+        guard session.isWaitingBackground || age <= 45 else {
+            if activeBackgroundLog != nil { activeBackgroundLog = nil }
+            lastTaskLogFingerprint = nil
+            return
+        }
+
+        let fingerprint = "\(sessionID)::\(newest.url.lastPathComponent)::\(newest.mod.timeIntervalSince1970)::\(newest.size)"
+        if !force && lastTaskLogFingerprint == fingerprint && activeBackgroundLog?.sessionID == sessionID {
+            return
+        }
+        lastTaskLogFingerprint = fingerprint
+
+        let logURL = newest.url
+        let modDate = newest.mod
+        Task.detached(priority: .utility) {
+            let lines = Self.readTaskLogTailLines(url: logURL, maxLines: 5)
+            await MainActor.run { [weak self] in
+                guard let self, self.displayedSession?.id == sessionID else { return }
+                if lines.isEmpty {
+                    self.activeBackgroundLog = nil
+                } else {
+                    self.activeBackgroundLog = AgyBackgroundTaskLog(
+                        sessionID: sessionID,
+                        fileName: logURL.lastPathComponent,
+                        logURL: logURL,
+                        tailLines: lines,
+                        updatedAt: modDate
+                    )
+                }
+            }
+        }
+    }
+
+    nonisolated private static func readTaskLogTailLines(url: URL, maxLines: Int) -> [String] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+
+        let fileSize = (try? handle.seekToEnd()) ?? 0
+        guard fileSize > 0 else { return [] }
+
+        let readSize: UInt64 = min(fileSize, 4096)
+        try? handle.seek(toOffset: fileSize - readSize)
+        let data = handle.readDataToEndOfFile()
+        guard let raw = String(data: data, encoding: .utf8) else { return [] }
+
+        // Strip ANSI escape codes and collapse carriage-return progress overwrites cleanly
+        let strippedANSI = raw.replacingOccurrences(
+            of: #"\u{001B}\[[0-9;]*[A-Za-z]"#,
+            with: "",
+            options: .regularExpression
+        )
+        let rawLines = strippedANSI.components(separatedBy: "\n")
+        var cleaned: [String] = []
+        for line in rawLines {
+            let afterCR = line.components(separatedBy: "\r").last ?? line
+            let trimmed = afterCR.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                cleaned.append(String(trimmed.prefix(160)))
+            }
+        }
+        return Array(cleaned.suffix(maxLines))
     }
 
     private func startWatching(directoryURL: URL) {
@@ -849,7 +1046,12 @@ final class AntigravityMonitor: ObservableObject {
         var latestThinking = ""
         var latestModel = ""
         var latestTokens = 0
+        var latestInputTokens = 0
+        var latestOutputTokens = 0
+        var latestCacheReadTokens = 0
         var latestTurnStartedAt: TimeInterval? = nil
+        var changedFilesMap: [String: (count: Int, isCreated: Bool, order: Int)] = [:]
+        var changeOrderCounter = 0
         var timeline: [AgyTranscriptEntry] = []
 
         for line in lines {
@@ -868,10 +1070,11 @@ final class AntigravityMonitor: ObservableObject {
                    let ts = ClockFormatterCache.shared.parseDate(createdAtStr)?.timeIntervalSince1970 {
                     latestTurnStartedAt = ts
                 }
-                // New user turn starts fresh: never bleed prior turn's completed steps or thinking
+                // New user turn starts fresh: never bleed prior turn's completed steps, thinking, or changed files
                 latestSteps = []
                 latestFocus = ""
                 latestThinking = ""
+                changedFilesMap.removeAll()
 
                 let rawContent = (obj["content"] as? String) ?? ""
                 let cleanUser = extractUserRequest(rawContent)
@@ -890,8 +1093,12 @@ final class AntigravityMonitor: ObservableObject {
                 }
                 let inTok = (obj["input_tokens"] as? Int) ?? 0
                 let outTok = (obj["output_tokens"] as? Int) ?? 0
+                let cacheTok = (obj["cache_read_tokens"] as? Int) ?? 0
                 if inTok + outTok > 0 {
                     latestTokens = inTok + outTok
+                    latestInputTokens = inTok
+                    latestOutputTokens = outTok
+                    latestCacheReadTokens = cacheTok
                 }
 
                 if let thinking = obj["thinking"] as? String {
@@ -901,7 +1108,7 @@ final class AntigravityMonitor: ObservableObject {
                     }
                 }
 
-                // Parse tool calls (steps, focus, and meaningful tool pills)
+                // Parse tool calls (steps, focus, changed files, and meaningful tool pills)
                 if let toolCalls = obj["tool_calls"] as? [[String: Any]] {
                     var visibleTools: [String] = []
                     for tc in toolCalls {
@@ -920,8 +1127,21 @@ final class AntigravityMonitor: ObservableObject {
                             let label = toolDisplayMap[name] ?? name
                             if name == "run_command", let summary = unquoteJSONString(args["toolSummary"]), !summary.isEmpty {
                                 visibleTools.append("\(label): \(summary)")
-                            } else if (name == "edit_file" || name == "write_file" || name == "read_file"),
-                                      let filePath = unquoteJSONString(args["Path"]), !filePath.isEmpty {
+                            } else if (name == "edit_file" || name == "write_file" || name == "write_to_file" || name == "replace_file_content" || name == "multi_replace_file_content"),
+                                      let filePath = unquoteJSONString(args["Path"]) ?? unquoteJSONString(args["TargetFile"]) ?? unquoteJSONString(args["path"]),
+                                      !filePath.isEmpty {
+                                let isWrite = (name == "write_file" || name == "write_to_file")
+                                changeOrderCounter += 1
+                                let existing = changedFilesMap[filePath]
+                                changedFilesMap[filePath] = (
+                                    count: (existing?.count ?? 0) + 1,
+                                    isCreated: (existing?.isCreated ?? false) || isWrite,
+                                    order: changeOrderCounter
+                                )
+                                visibleTools.append("\(label): \(URL(fileURLWithPath: filePath).lastPathComponent)")
+                            } else if name == "read_file" || name == "view_file",
+                                      let filePath = unquoteJSONString(args["Path"]) ?? unquoteJSONString(args["AbsolutePath"]),
+                                      !filePath.isEmpty {
                                 visibleTools.append("\(label): \(URL(fileURLWithPath: filePath).lastPathComponent)")
                             } else {
                                 visibleTools.append(label)
@@ -957,6 +1177,10 @@ final class AntigravityMonitor: ObservableObject {
 
         // Keep the latest 14 entries so rendering stays ultra-snappy
         let recentEntries = Array(timeline.suffix(14))
+        let changedFiles = changedFilesMap
+            .sorted { $0.value.order > $1.value.order }
+            .prefix(12)
+            .map { AgyChangedFile(path: $0.key, editCount: $0.value.count, isCreated: $0.value.isCreated) }
 
         return AgyTranscriptSnapshot(
             sessionID: sessionID,
@@ -965,7 +1189,11 @@ final class AntigravityMonitor: ObservableObject {
             latestThinking: String(latestThinking.prefix(4000)),
             latestModel: latestModel,
             latestTokens: latestTokens,
+            latestInputTokens: latestInputTokens,
+            latestOutputTokens: latestOutputTokens,
+            latestCacheReadTokens: latestCacheReadTokens,
             latestTurnStartedAt: latestTurnStartedAt,
+            changedFiles: changedFiles,
             entries: recentEntries
         )
     }

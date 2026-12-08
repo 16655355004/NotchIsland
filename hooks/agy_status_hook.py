@@ -256,23 +256,44 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
         label = TOOL_LABELS.get(tool_name, tool_name or "执行操作")
         session["lastTool"] = label
 
-        # Detect explicit user approval / question / plan feedback requests
+        # Detect explicit user approval / question / plan feedback requests (100% read-only; never blocks/modifies)
         needs_user_choice = False
+        approval_title = "Antigravity 需要你的选择"
         prompt_summary = ""
 
         if tool_name in APPROVAL_TOOLS:
             needs_user_choice = True
-            questions = args.get("questions")
-            if isinstance(questions, list) and questions and isinstance(questions[0], dict):
-                prompt_summary = truncate(str(questions[0].get("question") or ""), 84)
-            elif args.get("reason"):
-                prompt_summary = truncate(str(args.get("reason")), 84)
+            if tool_name == "ask_question":
+                questions = args.get("questions")
+                if isinstance(questions, list) and questions and isinstance(questions[0], dict):
+                    q_text = truncate(str(questions[0].get("question") or ""), 78)
+                    opts = questions[0].get("options")
+                    opt_hint = f"（{len(opts)} 个选项）" if isinstance(opts, list) and opts else ""
+                    prompt_summary = f"{q_text}{opt_hint}" if q_text else "请回到窗口回答问题"
+                else:
+                    prompt_summary = truncate(str(args.get("question") or args.get("reason") or "请回到窗口选择方案"), 84)
             else:
-                prompt_summary = "Antigravity 需要你的确认或选择"
+                approval_title = "Antigravity 等待你的授权"
+                cmd_text = str(args.get("command") or args.get("CommandLine") or args.get("commandLine") or "").strip()
+                target_path = str(args.get("path") or args.get("Path") or args.get("target") or "").strip()
+                reason_text = str(args.get("reason") or args.get("description") or args.get("message") or "").strip()
+                target_tool = str(args.get("toolName") or args.get("tool") or "").strip()
+
+                if cmd_text:
+                    prompt_summary = f"待执行命令：{truncate(cmd_text, 74)}"
+                elif reason_text:
+                    prompt_summary = truncate(reason_text, 84)
+                elif target_path:
+                    prompt_summary = f"待授权操作：{os.path.basename(target_path) or truncate(target_path, 68)}"
+                elif target_tool:
+                    prompt_summary = f"待授权工具：{truncate(target_tool, 68)}"
+                else:
+                    prompt_summary = "请回到窗口确认是否继续执行"
         else:
             artifact_meta = args.get("ArtifactMetadata")
             if isinstance(artifact_meta, dict) and artifact_meta.get("RequestFeedback") is True:
                 needs_user_choice = True
+                approval_title = "Antigravity 方案待确认"
                 prompt_summary = truncate(str(artifact_meta.get("Summary") or "已生成方案，等待你确认继续"), 84)
 
         if needs_user_choice:
@@ -282,7 +303,7 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
                 "id": str(uuid.uuid4()),
                 "conversationId": conv_id,
                 "kind": "approval",
-                "title": "Antigravity 需要你的选择",
+                "title": approval_title,
                 "subtitle": prompt_summary or session.get("title") or session.get("workspace") or "请回到窗口确认",
                 "workspace": session.get("workspace", ""),
                 "timestamp": now,
@@ -307,6 +328,15 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
             elif tool_name == "run_command":
                 summary = str(args.get("toolSummary") or args.get("CommandLine") or "")
                 session["focus"] = f"运行命令：{truncate(summary, 52)}" if summary else "正在运行终端命令…"
+                if summary:
+                    session["lastTool"] = f"命令：{truncate(summary, 28)}"
+            elif tool_name in ("edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"):
+                file_path = str(args.get("Path") or args.get("TargetFile") or args.get("path") or "").strip()
+                if file_path:
+                    fname = os.path.basename(file_path)
+                    session["lastTool"] = f"{label}：{truncate(fname, 26)}"
+                    if not session.get("focus"):
+                        session["focus"] = f"正在{label} {fname}"
             elif not session.get("focus"):
                 session["focus"] = f"正在{label}…"
 

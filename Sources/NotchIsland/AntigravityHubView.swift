@@ -171,6 +171,7 @@ struct AntigravityHubView: View {
     @State private var subMode: SubMode = .sessions
     @State private var draftPrompt: String = ""
     @State private var isThinkingExpanded: Bool = false
+    @State private var isTaskLogCollapsed: Bool = false
     @State private var isConfirmingCliInstall: Bool = false
     @AppStorage("com.dwh.NotchIsland.agyStepsCollapsed") private var isStepsSidebarCollapsed: Bool = false
     @Namespace private var subModeNamespace
@@ -661,6 +662,7 @@ struct AntigravityHubView: View {
     private var liveSessionViewer: some View {
         let session = monitor.displayedSession
         let transcript = monitor.activeTranscript?.sessionID == session?.id ? monitor.activeTranscript : nil
+        let backgroundLog = monitor.activeBackgroundLog?.sessionID == session?.id ? monitor.activeBackgroundLog : nil
         let rawSteps = !(transcript?.steps.isEmpty ?? true) ? (transcript?.steps ?? []) : (session?.steps ?? [])
         let effectiveSteps: [AgyStepItem] = {
             guard session?.status == .completed else { return rawSteps }
@@ -699,7 +701,9 @@ struct AntigravityHubView: View {
                         )
 
                         sessionConversationPanel(
+                            session: session,
                             transcript: transcript,
+                            backgroundLog: backgroundLog,
                             activeBrand: activeBrand,
                             brandLogo: brandLogo
                         )
@@ -760,8 +764,12 @@ struct AntigravityHubView: View {
                                         sessionTimeLabel(session: session)
                                     }
 
-                                    Text(session.workspace)
-                                        .font(.system(size: 9.5, weight: .medium))
+                                    let modelBadge: String = {
+                                        if let badge = transcript?.formattedModelBadge, !badge.isEmpty { return badge }
+                                        return AgyTranscriptSnapshot.humanizeModelName(session.model)
+                                    }()
+                                    Text(modelBadge.isEmpty ? session.workspace : "\(session.workspace) · \(modelBadge)")
+                                        .font(.system(size: 9.2, weight: .medium))
                                         .foregroundStyle(.white.opacity(0.64))
                                         .lineLimit(1)
                                 }
@@ -773,15 +781,26 @@ struct AntigravityHubView: View {
                                 .foregroundStyle(session.status == .needsApproval ? Color(red: 1.0, green: 0.80, blue: 0.35) : .white.opacity(0.92))
                                 .lineLimit(2)
 
-                            // Token & tool micro metadata
+                            // Token, Cache Hit Ratio & Tool micro metadata
                             HStack(spacing: 4) {
                                 if let tok = transcript?.formattedTokens, !tok.isEmpty {
-                                    Text(tok)
-                                        .font(.system(size: 8.5, design: .monospaced))
-                                        .foregroundStyle(.white.opacity(0.52))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(Color.white.opacity(0.06)))
+                                    let highCtx = transcript?.isHighContext == true
+                                    HStack(spacing: 3) {
+                                        Text(tok)
+                                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(highCtx ? IslandTheme.amber : .white.opacity(0.58))
+                                        if let cachePct = transcript?.cacheHitPercent {
+                                            Text("缓存\(cachePct)%")
+                                                .font(.system(size: 8, weight: .semibold, design: .rounded).monospacedDigit())
+                                                .foregroundStyle(IslandTheme.greenBright.opacity(0.88))
+                                        }
+                                    }
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        Capsule().fill(highCtx ? IslandTheme.amber.opacity(0.14) : Color.white.opacity(0.065))
+                                    )
+                                    .help(transcript?.tokenBreakdownTooltip ?? "")
                                 }
                                 if !session.lastTool.isEmpty {
                                     Text(session.lastTool)
@@ -934,7 +953,9 @@ struct AntigravityHubView: View {
 
                         // RIGHT COLUMN: Latest Thinking + Reversed Conversation Timeline with Dynamic AI Logo Background
                         sessionConversationPanel(
+                            session: session,
                             transcript: transcript,
+                            backgroundLog: backgroundLog,
                             activeBrand: activeBrand,
                             brandLogo: brandLogo
                         )
@@ -1096,9 +1117,11 @@ struct AntigravityHubView: View {
             Spacer(minLength: 4)
 
             if let tok = transcript?.formattedTokens, !tok.isEmpty {
-                Text(tok)
+                let cacheSuffix = transcript?.cacheHitPercent.map { " · 缓存\($0)%" } ?? ""
+                Text(tok + cacheSuffix)
                     .font(.system(size: 8.5, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(transcript?.isHighContext == true ? IslandTheme.amber : .white.opacity(0.48))
+                    .help(transcript?.tokenBreakdownTooltip ?? "")
             }
 
             sessionTimeLabel(session: session)
@@ -1139,12 +1162,153 @@ struct AntigravityHubView: View {
     }
 
     private func sessionConversationPanel(
+        session: AgySessionStatus,
         transcript: AgyTranscriptSnapshot?,
+        backgroundLog: AgyBackgroundTaskLog?,
         activeBrand: AIBrand,
         brandLogo: NSImage?
     ) -> some View {
         ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 7) {
+                // Live Background Command Output Tail (pure read-only tail of tasks/task-*.log)
+                if let bgLog = backgroundLog {
+                    let isLiveLog = session.isWaitingBackground || bgLog.isRecentlyActive
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isLiveLog ? IslandTheme.greenBright : IslandTheme.blue)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(isLiveLog ? "后台命令实时输出" : "最近后台日志")
+                                .font(.system(size: 9.8, weight: .semibold))
+                                .foregroundStyle(isLiveLog ? IslandTheme.greenBright : .white.opacity(0.75))
+                            Text(bgLog.fileName)
+                                .font(.system(size: 8.5, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.42))
+                                .lineLimit(1)
+                            Spacer()
+                            Button(action: { NSWorkspace.shared.open(bgLog.logURL) }) {
+                                Text("打开")
+                                    .font(.system(size: 8.8, weight: .semibold))
+                                    .foregroundStyle(IslandTheme.blue)
+                            }
+                            .buttonStyle(.plain)
+                            .help("打开完整后台任务日志文件")
+
+                            Button(action: {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    isTaskLogCollapsed.toggle()
+                                }
+                            }) {
+                                Image(systemName: isTaskLogCollapsed ? "chevron.right" : "chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.5))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if !isTaskLogCollapsed {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(bgLog.tailLines.enumerated()), id: \.offset) { _, line in
+                                    Text(line)
+                                        .font(.system(size: 9.2, design: .monospaced))
+                                        .foregroundStyle(
+                                            line.localizedCaseInsensitiveContains("error:") || line.localizedCaseInsensitiveContains("failed")
+                                                ? Color(red: 1.0, green: 0.56, blue: 0.56)
+                                                : Color(red: 0.78, green: 0.92, blue: 0.86).opacity(0.88)
+                                        )
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+                    .padding(.horizontal, 9.5)
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.black.opacity(0.62))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke((isLiveLog ? IslandTheme.green : IslandTheme.blue).opacity(0.32), lineWidth: 0.65)
+                            )
+                    )
+                }
+
+                // Current-Turn Changed Files Strip (click to open, Option-click to reveal in Finder)
+                if let files = transcript?.changedFiles, !files.isEmpty {
+                    HStack(spacing: 5) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "doc.badge.gearshape")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(IslandTheme.blue)
+                            Text("本轮改动 \(files.count)")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 4) {
+                                ForEach(files) { file in
+                                    Button(action: {
+                                        if NSEvent.modifierFlags.contains(.option) {
+                                            NSWorkspace.shared.activateFileViewerSelecting([file.url])
+                                        } else {
+                                            NSWorkspace.shared.open(file.url)
+                                        }
+                                    }) {
+                                        HStack(spacing: 3) {
+                                            Circle()
+                                                .fill(file.isCreated ? IslandTheme.greenBright : IslandTheme.blue)
+                                                .frame(width: 4.5, height: 4.5)
+                                            Text(file.fileName)
+                                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                                .foregroundStyle(.white.opacity(0.84))
+                                                .lineLimit(1)
+                                            if file.editCount > 1 {
+                                                Text("×\(file.editCount)")
+                                                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(.white.opacity(0.45))
+                                            }
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule()
+                                                .fill(Color.black.opacity(0.48))
+                                                .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("\(file.path)\n点击打开 · 按住 ⌥ 点击在 Finder 中显示")
+                                }
+                            }
+                            .padding(.trailing, 12)
+                        }
+                        .mask(
+                            HStack(spacing: 0) {
+                                Rectangle().fill(Color.black)
+                                LinearGradient(
+                                    colors: [Color.black, Color.clear],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                .frame(width: 14)
+                            }
+                        )
+                    }
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.black.opacity(0.44))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+                            )
+                    )
+                }
+
                 if let thinking = transcript?.latestThinking, !thinking.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         Button(action: {
