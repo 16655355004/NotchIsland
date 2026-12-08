@@ -530,7 +530,14 @@ private struct TopEarHeaderView: View {
                             .fill(agyStatusColor)
                             .frame(width: 5.5, height: 5.5)
                             .shadow(color: agyStatusColor.opacity(agyMonitor.isActivelyWorking ? 0.9 : 0), radius: 2.5)
-                        Text(agyMonitor.overallState == .needsApproval ? "待确认" : "AGY")
+                        let activeCount = agyMonitor.activeSessionCount
+                        let agyTitle: String = {
+                            if agyMonitor.overallState == .needsApproval {
+                                return activeCount > 1 ? "待确认 · \(activeCount)" : "待确认"
+                            }
+                            return activeCount > 1 ? "AGY · \(activeCount)" : "AGY"
+                        }()
+                        Text(agyTitle)
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(agyMonitor.overallState == .needsApproval ? IslandTheme.amber : .white.opacity(0.72))
                     }

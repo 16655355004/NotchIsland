@@ -173,7 +173,8 @@ struct GlobalLiveTaskStrip: View {
             let totalCount = activeSteps.count
 
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                let elapsedSec = max(0, Int(context.date.timeIntervalSince1970 - session.startedAt))
+                let turnStart = agyMonitor.effectiveTurnStartedAt(for: session)
+                let elapsedSec = max(0, Int(context.date.timeIntervalSince1970 - turnStart))
                 let elapsedLabel = Self.formatDuration(elapsedSec)
 
                 HStack(spacing: 8) {
@@ -186,6 +187,15 @@ struct GlobalLiveTaskStrip: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(accent)
                         .lineLimit(1)
+
+                    if agyMonitor.activeSessionCount > 1 {
+                        Text("\(agyMonitor.activeSessionCount) 并行")
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(IslandTheme.blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(IslandTheme.blue.opacity(0.18)))
+                    }
 
                     Text(session.focus.isEmpty ? (session.lastTool.isEmpty ? "正在执行任务…" : session.lastTool) : session.focus)
                         .font(.system(size: 10, weight: .medium))

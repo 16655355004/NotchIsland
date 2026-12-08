@@ -340,7 +340,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else if !agyEnv.isCliInstalled {
             agySummaryMenuItem?.title = "Antigravity: 未安装 agy CLI（可在 AGY 页一键安装）"
         } else if let session = agyMonitor.primarySession {
-            agySummaryMenuItem?.title = "Antigravity: \(session.status.displayLabel) · \(session.workspace)"
+            if agyMonitor.activeSessionCount > 1 {
+                agySummaryMenuItem?.title = "Antigravity: \(agyMonitor.activeSessionCount) 个任务并行中 · \(session.workspace)"
+            } else {
+                agySummaryMenuItem?.title = "Antigravity: \(session.status.displayLabel) · \(session.workspace)"
+            }
         } else {
             agySummaryMenuItem?.title = agyMonitor.isHookConfigured ? "Antigravity: 待命中（Hook 已就绪）" : "Antigravity: 未配置 Hook"
         }

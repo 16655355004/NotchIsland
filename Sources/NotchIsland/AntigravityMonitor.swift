@@ -48,6 +48,18 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
     let invocationCount: Int
     let updatedAt: TimeInterval
     let startedAt: TimeInterval
+    let waitingBackground: Bool?
+
+    var isWaitingBackground: Bool {
+        waitingBackground == true
+    }
+
+    var effectiveStatusLabel: String {
+        if status == .running && isWaitingBackground {
+            return "后台任务中"
+        }
+        return status.displayLabel
+    }
 
     var resolvedTranscriptURL: URL? {
         let fm = FileManager.default
@@ -110,7 +122,8 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
             steps: newStatus == .canceled ? [] : steps,
             invocationCount: invocationCount,
             updatedAt: updatedAt,
-            startedAt: startedAt
+            startedAt: startedAt,
+            waitingBackground: newStatus == .running ? waitingBackground : false
         )
     }
 }
@@ -137,6 +150,7 @@ struct AgyTranscriptSnapshot: Equatable {
     let latestThinking: String
     let latestModel: String
     let latestTokens: Int
+    let latestTurnStartedAt: TimeInterval?
     let entries: [AgyTranscriptEntry]
 
     var doneStepCount: Int {
@@ -260,7 +274,30 @@ final class AntigravityMonitor: ObservableObject {
         dirSource?.cancel()
     }
 
+    var activeSessions: [AgySessionStatus] {
+        let now = Date().timeIntervalSince1970
+        return sessions
+            .filter { session in
+                let maxAge: TimeInterval = session.isWaitingBackground ? 1800 : 180
+                let fresh = (now - session.updatedAt) <= maxAge
+                return fresh && (session.status == .running || session.status == .needsApproval)
+            }
+            .sorted { lhs, rhs in
+                if lhs.status != rhs.status {
+                    return lhs.status == .needsApproval
+                }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+    }
+
+    var activeSessionCount: Int {
+        activeSessions.count
+    }
+
     var primarySession: AgySessionStatus? {
+        if let firstActive = activeSessions.first {
+            return firstActive
+        }
         if let approval = sessions.first(where: { $0.status == .needsApproval }) {
             return approval
         }
@@ -279,11 +316,17 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     var isActivelyWorking: Bool {
-        let now = Date().timeIntervalSince1970
-        return sessions.contains { session in
-            let fresh = (now - session.updatedAt) <= 180
-            return fresh && (session.status == .running || session.status == .needsApproval)
+        !activeSessions.isEmpty
+    }
+
+    func effectiveTurnStartedAt(for session: AgySessionStatus) -> TimeInterval {
+        if let transcript = activeTranscript,
+           transcript.sessionID == session.id,
+           let turnStart = transcript.latestTurnStartedAt,
+           turnStart > 0 {
+            return max(session.startedAt, turnStart)
         }
+        return session.startedAt
     }
 
     var overallState: AgySessionState {
@@ -430,8 +473,8 @@ final class AntigravityMonitor: ObservableObject {
 
         isReconcilingLiveness = true
         let peaksSnapshot = runningTranscriptPeakSize
-        let checkItems: [(id: String, updatedAt: TimeInterval, transcriptURL: URL?)] = activeSessions.map {
-            ($0.id, $0.updatedAt, $0.resolvedTranscriptURL)
+        let checkItems: [(id: String, updatedAt: TimeInterval, transcriptURL: URL?, isWaitingBackground: Bool)] = activeSessions.map {
+            ($0.id, $0.updatedAt, $0.resolvedTranscriptURL, $0.isWaitingBackground)
         }
 
         Task.detached(priority: .utility) {
@@ -441,6 +484,7 @@ final class AntigravityMonitor: ObservableObject {
 
             for item in checkItems {
                 let elapsedSinceHook = now - item.updatedAt
+                let watchdogTimeout: TimeInterval = item.isWaitingBackground ? 1800.0 : 95.0
 
                 if let url = item.transcriptURL,
                    let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) {
@@ -462,8 +506,10 @@ final class AntigravityMonitor: ObservableObject {
                         continue
                     }
 
-                    // Signal 3: Inspect last entry of transcript after 2.5s grace period
-                    if elapsedSinceHook >= 2.5, let tail = Self.inspectTranscriptLastEntry(url: url) {
+                    // Signal 3: Inspect last entry of transcript after 2.5s grace period.
+                    // Skip "settled -> completed" when explicitly waiting on background tasks (`1 task running`),
+                    // because Antigravity intentionally emits an interim assistant message while waiting!
+                    if !item.isWaitingBackground, elapsedSinceHook >= 2.5, let tail = Self.inspectTranscriptLastEntry(url: url) {
                         if tail.isCompletedFinalReply {
                             let isRolledBackToOlderTurn = tail.createdAt.map { $0 < item.updatedAt - 1.0 } ?? false
                             let transcriptSettled = (now - modDate) >= 4.0
@@ -477,15 +523,15 @@ final class AntigravityMonitor: ObservableObject {
                         }
                     }
 
-                    // Signal 4: Watchdog expiry if both hook & transcript are silent > 95s
+                    // Signal 4: Watchdog expiry if both hook & transcript are silent beyond threshold
                     let lastActivity = max(item.updatedAt, modDate)
-                    if (now - lastActivity) > 95.0 {
+                    if (now - lastActivity) > watchdogTimeout {
                         transitions.append((item.id, item.updatedAt, .idle, "空闲"))
                         continue
                     }
                 } else {
-                    // No transcript file found yet: expire if silent > 95s
-                    if elapsedSinceHook > 95.0 {
+                    // No transcript file found yet: expire if silent beyond threshold
+                    if elapsedSinceHook > watchdogTimeout {
                         transitions.append((item.id, item.updatedAt, .idle, "空闲"))
                         continue
                     }
@@ -571,6 +617,26 @@ final class AntigravityMonitor: ObservableObject {
             return
         }
         isHookConfigured = text.contains("agy_status_hook.py")
+        if isHookConfigured {
+            syncBundledHookScriptIfOutdated()
+        }
+    }
+
+    private func syncBundledHookScriptIfOutdated() {
+        let fm = FileManager.default
+        let installedScriptURL = appSupportDir.appendingPathComponent("agy_status_hook.py")
+        let sourceCandidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent("agy_status_hook.py"),
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("hooks/agy_status_hook.py")
+        ]
+        guard let sourceScript = sourceCandidates.compactMap({ $0 }).first(where: { fm.fileExists(atPath: $0.path) }),
+              let sourceData = try? Data(contentsOf: sourceScript) else {
+            return
+        }
+        let installedData = try? Data(contentsOf: installedScriptURL)
+        guard installedData != sourceData else { return }
+        try? sourceData.write(to: installedScriptURL, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installedScriptURL.path)
     }
 
     func installHook() {
@@ -700,7 +766,20 @@ final class AntigravityMonitor: ObservableObject {
                 }
                 return session
             }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .sorted { lhs, rhs in
+                let now = Date().timeIntervalSince1970
+                func priority(_ s: AgySessionStatus) -> Int {
+                    let maxAge: TimeInterval = s.isWaitingBackground ? 1800 : 180
+                    let fresh = (now - s.updatedAt) <= maxAge
+                    if fresh && s.status == .needsApproval { return 3 }
+                    if fresh && s.status == .running { return 2 }
+                    return 1
+                }
+                let lp = priority(lhs)
+                let rp = priority(rhs)
+                if lp != rp { return lp > rp }
+                return lhs.updatedAt > rhs.updatedAt
+            }
         self.sessions = sortedSessions
 
         if let selID = selectedSessionID, !sortedSessions.contains(where: { $0.id == selID }) {
@@ -770,6 +849,7 @@ final class AntigravityMonitor: ObservableObject {
         var latestThinking = ""
         var latestModel = ""
         var latestTokens = 0
+        var latestTurnStartedAt: TimeInterval? = nil
         var timeline: [AgyTranscriptEntry] = []
 
         for line in lines {
@@ -780,9 +860,19 @@ final class AntigravityMonitor: ObservableObject {
             }
 
             let stepIndex = (obj["step_index"] as? Int) ?? timeline.count
-            let timeStr = formatIsoClock(obj["created_at"] as? String)
+            let createdAtStr = obj["created_at"] as? String
+            let timeStr = formatIsoClock(createdAtStr)
 
             if type == "USER_INPUT" {
+                if let createdAtStr,
+                   let ts = ClockFormatterCache.shared.parseDate(createdAtStr)?.timeIntervalSince1970 {
+                    latestTurnStartedAt = ts
+                }
+                // New user turn starts fresh: never bleed prior turn's completed steps or thinking
+                latestSteps = []
+                latestFocus = ""
+                latestThinking = ""
+
                 let rawContent = (obj["content"] as? String) ?? ""
                 let cleanUser = extractUserRequest(rawContent)
                 if !cleanUser.isEmpty {
@@ -875,6 +965,7 @@ final class AntigravityMonitor: ObservableObject {
             latestThinking: String(latestThinking.prefix(4000)),
             latestModel: latestModel,
             latestTokens: latestTokens,
+            latestTurnStartedAt: latestTurnStartedAt,
             entries: recentEntries
         )
     }

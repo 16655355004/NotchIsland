@@ -190,6 +190,7 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
             "invocationCount": 0,
             "updatedAt": now,
             "startedAt": now,
+            "waitingBackground": False,
         }
 
     workspace = extract_workspace_name(payload)
@@ -204,9 +205,15 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
         if fallback_transcript.is_file():
             session["transcriptPath"] = str(fallback_transcript)
 
+    prev_status = session.get("status")
+    prev_title = str(session.get("title") or "")
+    prev_updated_at = float(session.get("updatedAt") or 0)
+
     last_user_input = str(payload.get("lastUserInput") or "").strip()
+    new_title = truncate(last_user_input, 64) if last_user_input else prev_title
     if last_user_input:
-        session["title"] = truncate(last_user_input, 64)
+        session["title"] = new_title
+    is_new_prompt = bool(last_user_input and prev_title and new_title != prev_title)
 
     session["updatedAt"] = now
     alert = None
@@ -216,20 +223,32 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
         session["focus"] = "会话已启动"
         session["lastError"] = ""
         session["startedAt"] = now
+        session["waitingBackground"] = False
 
     elif event == "PreInvocation":
-        prev_status = session.get("status")
-        if prev_status in ("completed", "canceled", "error", "idle"):
+        is_new_turn = (
+            prev_status in ("completed", "canceled", "error", "idle", "warning")
+            or is_new_prompt
+            or (prev_updated_at > 0 and (now - prev_updated_at) > 120 and not session.get("waitingBackground"))
+        )
+        if is_new_turn:
             session["steps"] = []
+            session["startedAt"] = now
         session["status"] = "running"
+        session["waitingBackground"] = False
         session["lastError"] = ""
         inv = payload.get("invocationNum")
         if isinstance(inv, int):
             session["invocationCount"] = inv
-        if not session.get("focus") or prev_status != "running":
+        if not session.get("focus") or is_new_turn or prev_status != "running":
             session["focus"] = "正在思考与规划…"
 
     elif event == "PreToolUse":
+        if prev_status in ("completed", "canceled", "error", "idle", "warning") or is_new_prompt:
+            session["startedAt"] = now
+            if is_new_prompt:
+                session["steps"] = []
+        session["waitingBackground"] = False
         tool_call = payload.get("toolCall") or {}
         tool_name = str(tool_call.get("name") or "")
         args = tool_call.get("args") if isinstance(tool_call.get("args"), dict) else {}
@@ -330,6 +349,7 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
 
         if reason == "ERROR" or err:
             session["status"] = "error"
+            session["waitingBackground"] = False
             session["lastError"] = truncate(err or "任务执行出错", 90)
             session["focus"] = session["lastError"]
             alert = {
@@ -343,9 +363,11 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
             }
         elif reason == "USER_CANCELED":
             session["status"] = "canceled"
+            session["waitingBackground"] = False
             session["focus"] = "任务已手动取消"
         elif reason in ("MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED"):
             session["status"] = "warning"
+            session["waitingBackground"] = False
             session["focus"] = "已达执行上限，等待你继续"
             alert = {
                 "id": str(uuid.uuid4()),
@@ -356,29 +378,39 @@ def _update_state_locked(event: str, payload: dict, conv_id: str, now: float) ->
                 "workspace": session.get("workspace", ""),
                 "timestamp": now,
             }
+        elif fully_idle is False:
+            # Antigravity paused its turn while background commands / subagents (`1 task running`) are still executing.
+            # Keep the session running so the top notch live activity stays visible until the whole task finishes!
+            session["status"] = "running"
+            session["waitingBackground"] = True
+            session["lastError"] = ""
+            existing_focus = str(session.get("focus") or "").strip()
+            if not existing_focus or existing_focus in ("任务已完成", "正在思考与规划…"):
+                session["focus"] = "后台任务运行中…"
+            elif not existing_focus.startswith("后台"):
+                session["focus"] = truncate(f"后台运行 · {existing_focus}", 80)
         else:
             session["status"] = "completed"
+            session["waitingBackground"] = False
             session["lastError"] = ""
-            # Only trigger completion toast when fully idle (or field omitted)
-            if fully_idle is not False:
-                # Reconcile any step left in `in_progress` when the turn finishes normally
-                for s in session.get("steps", []):
-                    if isinstance(s, dict) and s.get("status") == "in_progress":
-                        s["status"] = "done"
-                done_count = sum(1 for s in session.get("steps", []) if s.get("status") == "done")
-                total_count = len(session.get("steps", []))
-                progress_hint = f"已完成 {done_count}/{total_count} 步 · " if total_count > 0 else ""
-                subtitle = progress_hint + (session.get("title") or session.get("workspace") or "任务已完成")
-                session["focus"] = "任务已完成"
-                alert = {
-                    "id": str(uuid.uuid4()),
-                    "conversationId": conv_id,
-                    "kind": "success",
-                    "title": "Antigravity 任务完成",
-                    "subtitle": truncate(subtitle, 84),
-                    "workspace": session.get("workspace", ""),
-                    "timestamp": now,
-                }
+            # Reconcile any step left in `in_progress` when the turn finishes normally
+            for s in session.get("steps", []):
+                if isinstance(s, dict) and s.get("status") == "in_progress":
+                    s["status"] = "done"
+            done_count = sum(1 for s in session.get("steps", []) if s.get("status") == "done")
+            total_count = len(session.get("steps", []))
+            progress_hint = f"已完成 {done_count}/{total_count} 步 · " if total_count > 0 else ""
+            subtitle = progress_hint + (session.get("title") or session.get("workspace") or "任务已完成")
+            session["focus"] = "任务已完成"
+            alert = {
+                "id": str(uuid.uuid4()),
+                "conversationId": conv_id,
+                "kind": "success",
+                "title": "Antigravity 任务完成",
+                "subtitle": truncate(subtitle, 84),
+                "workspace": session.get("workspace", ""),
+                "timestamp": now,
+            }
 
     sessions[conv_id] = session
 

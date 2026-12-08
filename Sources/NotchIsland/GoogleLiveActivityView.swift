@@ -386,7 +386,22 @@ struct GoogleNotchLiveActivityView: View {
                 // Left ear: 4-color Gemini sparkle logo (if AGY active) OR glowing timer icon
                 HStack {
                     if agyActive {
-                        GeminiSparkleLogoView(phase: phase, size: 15.5, animated: true)
+                        ZStack(alignment: .bottomTrailing) {
+                            GeminiSparkleLogoView(phase: phase, size: 15.5, animated: true)
+
+                            if agyMonitor.activeSessionCount > 1 {
+                                Text("\(agyMonitor.activeSessionCount)")
+                                    .font(.system(size: 7, weight: .heavy, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .frame(width: 11, height: 11)
+                                    .background(
+                                        Circle()
+                                            .fill(Color(red: 0.22, green: 0.56, blue: 1.0))
+                                            .overlay(Circle().stroke(Color.black, lineWidth: 1))
+                                    )
+                                    .offset(x: 4, y: 3)
+                            }
+                        }
                     } else {
                         Image(systemName: focusTimer.isPaused ? "pause.circle.fill" : "timer")
                             .font(.system(size: 13.5, weight: .semibold))

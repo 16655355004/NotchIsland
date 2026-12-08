@@ -170,7 +170,7 @@ struct AntigravityHubView: View {
 
     @State private var subMode: SubMode = .sessions
     @State private var draftPrompt: String = ""
-    @State private var isThinkingExpanded: Bool = true
+    @State private var isThinkingExpanded: Bool = false
     @State private var isConfirmingCliInstall: Bool = false
     @Namespace private var subModeNamespace
 
@@ -518,18 +518,6 @@ struct AntigravityHubView: View {
                         }
                         .buttonStyle(.plain)
                         .help("自动将只读状态 Hook 注册到 ~/.gemini/config/hooks.json")
-                    } else {
-                        // Read-only compliance badge
-                        HStack(spacing: 3) {
-                            Image(systemName: "eye")
-                                .font(.system(size: 8.5, weight: .semibold))
-                            Text("只读同步")
-                                .font(.system(size: 9, weight: .medium))
-                        }
-                        .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.14)))
                     }
 
                     Button(action: { monitor.focusAntigravityApp() }) {
@@ -652,7 +640,7 @@ struct AntigravityHubView: View {
                                 .frame(width: 7.5, height: 7.5)
                                 .shadow(color: stateColor.opacity(0.85), radius: 4)
 
-                            Text(session.status.displayLabel)
+                            Text(session.effectiveStatusLabel)
                                 .font(.system(size: 11, weight: .bold))
                                 .foregroundStyle(stateColor)
 
@@ -675,7 +663,8 @@ struct AntigravityHubView: View {
 
                             if session.status == .running {
                                 TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                                    let sec = max(0, Int(ctx.date.timeIntervalSince1970 - session.startedAt))
+                                    let turnStart = monitor.effectiveTurnStartedAt(for: session)
+                                    let sec = max(0, Int(ctx.date.timeIntervalSince1970 - turnStart))
                                     if sec < 36000 {
                                         Text(String(format: "%02d:%02d", sec / 60, sec % 60))
                                             .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
@@ -759,13 +748,13 @@ struct AntigravityHubView: View {
 
                                 ScrollView(.vertical, showsIndicators: false) {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        ForEach(effectiveSteps) { step in
+                                        ForEach(Array(effectiveSteps.enumerated()).reversed(), id: \.offset) { index, step in
                                             HStack(alignment: .top, spacing: 5) {
                                                 Image(systemName: stepIcon(step))
                                                     .font(.system(size: 9, weight: .semibold))
                                                     .foregroundStyle(stepColor(step))
                                                     .padding(.top, 1.5)
-                                                Text(step.title)
+                                                Text("\(index + 1). \(step.title)")
                                                     .font(.system(size: 10, weight: step.isInProgress ? .semibold : .regular))
                                                     .foregroundStyle(step.isInProgress ? .white : (step.isDone ? .white.opacity(0.58) : .white.opacity(0.42)))
                                                     .lineLimit(2)
@@ -785,33 +774,49 @@ struct AntigravityHubView: View {
                                 .fill(Color.white.opacity(0.07))
                                 .frame(height: 0.6)
 
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 4) {
-                                    ForEach(monitor.sessions.prefix(4)) { item in
-                                        let selected = item.id == session.id
-                                        let dot = colorForState(item.status)
-                                        Button(action: { monitor.selectSession(item.id) }) {
-                                            HStack(spacing: 4) {
-                                                Circle()
-                                                    .fill(dot)
-                                                    .frame(width: 5.5, height: 5.5)
-                                                Text(item.title.isEmpty ? item.workspace : item.title)
-                                                    .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
-                                                    .foregroundStyle(selected ? .white : .white.opacity(0.55))
-                                                    .lineLimit(1)
-                                                    .frame(maxWidth: 92, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                if monitor.activeSessionCount > 1 {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(IslandTheme.blue)
+                                            .frame(width: 5, height: 5)
+                                            .shadow(color: IslandTheme.blue.opacity(0.9), radius: 2.5)
+                                        Text("\(monitor.activeSessionCount) 个任务并行中 · 点击切换")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(IslandTheme.blue.opacity(0.92))
+                                    }
+                                }
+
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 4) {
+                                        ForEach(monitor.sessions.prefix(6)) { item in
+                                            let selected = item.id == session.id
+                                            let dot = colorForState(item.status)
+                                            let isLive = item.status == .running || item.status == .needsApproval
+                                            Button(action: { monitor.selectSession(item.id) }) {
+                                                HStack(spacing: 4) {
+                                                    Circle()
+                                                        .fill(dot)
+                                                        .frame(width: 5.5, height: 5.5)
+                                                        .shadow(color: isLive ? dot.opacity(0.9) : .clear, radius: 2.5)
+                                                    Text(item.title.isEmpty ? item.workspace : item.title)
+                                                        .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
+                                                        .foregroundStyle(selected ? .white : .white.opacity(isLive ? 0.78 : 0.55))
+                                                        .lineLimit(1)
+                                                        .frame(maxWidth: 92, alignment: .leading)
+                                                }
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3.5)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(selected ? Color.white.opacity(0.14) : (isLive ? dot.opacity(0.12) : Color.white.opacity(0.05)))
+                                                        .overlay(
+                                                            Capsule().stroke(selected ? dot.opacity(0.55) : (isLive ? dot.opacity(0.28) : Color.clear), lineWidth: 0.6)
+                                                        )
+                                                )
                                             }
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3.5)
-                                            .background(
-                                                Capsule()
-                                                    .fill(selected ? Color.white.opacity(0.14) : Color.white.opacity(0.05))
-                                                    .overlay(
-                                                        Capsule().stroke(selected ? dot.opacity(0.5) : Color.clear, lineWidth: 0.6)
-                                                    )
-                                            )
+                                            .buttonStyle(.plain)
                                         }
-                                        .buttonStyle(.plain)
                                     }
                                 }
                             }
@@ -841,23 +846,32 @@ struct AntigravityHubView: View {
                         VStack(alignment: .leading, spacing: 7) {
                             if let thinking = transcript?.latestThinking, !thinking.isEmpty {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "brain.head.profile")
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .foregroundStyle(Color(red: 0.68, green: 0.56, blue: 1.0))
-                                        Text("最新思考过程")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(Color(red: 0.78, green: 0.70, blue: 1.0))
-
-                                        Spacer()
-
-                                        Button(action: { isThinkingExpanded.toggle() }) {
-                                            Text(isThinkingExpanded ? "收起" : "展开")
-                                                .font(.system(size: 9.5, weight: .medium))
-                                                .foregroundStyle(.white.opacity(0.48))
+                                    Button(action: {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            isThinkingExpanded.toggle()
                                         }
-                                        .buttonStyle(.plain)
+                                    }) {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "brain.head.profile")
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(Color(red: 0.68, green: 0.56, blue: 1.0))
+                                            Text("最新思考过程")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(Color(red: 0.78, green: 0.70, blue: 1.0))
+
+                                            Spacer()
+
+                                            HStack(spacing: 3) {
+                                                Text(isThinkingExpanded ? "收起" : "展开")
+                                                    .font(.system(size: 9.5, weight: .medium))
+                                                Image(systemName: isThinkingExpanded ? "chevron.down" : "chevron.right")
+                                                    .font(.system(size: 8, weight: .semibold))
+                                            }
+                                            .foregroundStyle(.white.opacity(0.52))
+                                        }
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
 
                                     if isThinkingExpanded {
                                         ScrollView(.vertical, showsIndicators: true) {
@@ -873,7 +887,7 @@ struct AntigravityHubView: View {
                                     }
                                 }
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 6.5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                                         .fill(Color(red: 0.48, green: 0.36, blue: 0.96).opacity(0.13))
@@ -998,15 +1012,6 @@ struct AntigravityHubView: View {
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: false) {
                             VStack(spacing: 7) {
-                                ForEach(chat.messages) { msg in
-                                    ChatBubbleView(
-                                        message: msg,
-                                        isCopied: chat.copiedMessageID == msg.id,
-                                        onCopy: { chat.copyMessage(msg) }
-                                    )
-                                    .id(msg.id)
-                                }
-
                                 if chat.isStreaming && !chat.liveStatusText.isEmpty {
                                     HStack(spacing: 6) {
                                         ProgressView()
@@ -1018,18 +1023,23 @@ struct AntigravityHubView: View {
                                         Spacer()
                                     }
                                     .padding(.horizontal, 4)
+                                    .id("quickChatTop")
+                                }
+
+                                ForEach(chat.messages.reversed()) { msg in
+                                    ChatBubbleView(
+                                        message: msg,
+                                        isCopied: chat.copiedMessageID == msg.id,
+                                        onCopy: { chat.copyMessage(msg) }
+                                    )
+                                    .id(msg.id)
                                 }
                             }
                             .padding(8)
                         }
-                        .onChange(of: chat.messages.last?.text) { _, _ in
-                            if let lastID = chat.messages.last?.id {
-                                proxy.scrollTo(lastID, anchor: .bottom)
-                            }
-                        }
                         .onChange(of: chat.messages.count) { _, _ in
-                            if let lastID = chat.messages.last?.id {
-                                proxy.scrollTo(lastID, anchor: .bottom)
+                            if let newestID = chat.messages.last?.id {
+                                proxy.scrollTo(newestID, anchor: .top)
                             }
                         }
                     }
