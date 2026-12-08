@@ -13,3 +13,6 @@ NotchIsland.app/
 *.dmg
 *.zip
 *.sha256
+
+__pycache__/
+*.pyc
