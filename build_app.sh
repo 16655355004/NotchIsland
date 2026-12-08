@@ -29,6 +29,12 @@ if [[ -f "${ICON_ICNS}" ]]; then
     cp "${ICON_ICNS}" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
+for logo in logo-gemini.png logo-claude.png; do
+    if [[ -f "${PROJECT_DIR}/Assets/${logo}" ]]; then
+        cp "${PROJECT_DIR}/Assets/${logo}" "${RESOURCES_DIR}/${logo}"
+    fi
+done
+
 if [[ -f "${PROJECT_DIR}/hooks/agy_status_hook.py" ]]; then
     cp "${PROJECT_DIR}/hooks/agy_status_hook.py" "${RESOURCES_DIR}/agy_status_hook.py"
     chmod +x "${RESOURCES_DIR}/agy_status_hook.py"
@@ -56,9 +62,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.8.0</string>
+    <string>1.9.0</string>
     <key>CFBundleVersion</key>
-    <string>10</string>
+    <string>11</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -69,7 +75,53 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 </plist>
 EOF
 
-codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+# Prefer a stable code-signing certificate so macOS TCC permissions (e.g. Accessibility for
+# the text selection assistant) persist automatically across app updates instead of breaking
+# on every rebuild due to ad-hoc CDHash changes.
+resolve_signing_identity() {
+    if [[ -n "${NOTCH_CODESIGN_IDENTITY:-}" ]]; then
+        echo "${NOTCH_CODESIGN_IDENTITY}"
+        return
+    fi
+
+    local identities
+    identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+
+    local hash=""
+    hash="$(echo "${identities}" | awk '/"Developer ID Application:/ {print $2; exit}')"
+    if [[ -n "${hash}" ]]; then
+        echo "${hash}"
+        return
+    fi
+
+    hash="$(echo "${identities}" | awk '/"Apple Development:/ {print $2; exit}')"
+    if [[ -n "${hash}" ]]; then
+        echo "${hash}"
+        return
+    fi
+
+    hash="$(echo "${identities}" | awk '/"NotchIsland/ {print $2; exit}')"
+    if [[ -n "${hash}" ]]; then
+        echo "${hash}"
+        return
+    fi
+
+    echo "-"
+}
+
+SIGN_IDENTITY="$(resolve_signing_identity)"
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    echo "Warning: No code-signing certificate found; falling back to ad-hoc signing (TCC permissions will reset on updates)."
+    codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+else
+    echo "Signing ${APP_BUNDLE} with stable certificate (${SIGN_IDENTITY})..."
+    if ! codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"; then
+        echo "Warning: Stable certificate signing failed; falling back to ad-hoc signing." >&2
+        codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+    fi
+fi
+
+codesign -dr - "${APP_BUNDLE}" 2>&1 | sed 's/^/  [codesign] /' || true
 
 # Refresh Finder icon cache for the bundle
 touch "${APP_BUNDLE}"

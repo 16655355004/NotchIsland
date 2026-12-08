@@ -23,6 +23,7 @@ struct CapturedTextSelection: Equatable {
 final class TextSelectionMonitor: ObservableObject {
     @Published private(set) var isEnabled: Bool = false
     @Published private(set) var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
+    @Published private(set) var needsReauthorization: Bool = false
     @Published private(set) var userExcludedBundleIDs: Set<String> = []
 
     var onSelectionCaptured: ((CapturedTextSelection) -> Void)?
@@ -62,20 +63,35 @@ final class TextSelectionMonitor: ObservableObject {
         }
         self.isAccessibilityTrusted = AXIsProcessTrusted()
 
-        // Restore previously opted-in state only if Accessibility permission is still granted
+        // Restore previously opted-in state only if Accessibility permission is still granted;
+        // otherwise flag `needsReauthorization` so the user gets a one-click restore cue and
+        // automatic recovery as soon as permission is re-enabled.
         let savedEnabled = UserDefaults.standard.bool(forKey: enabledKey)
         if savedEnabled && self.isAccessibilityTrusted {
             self.isEnabled = true
+            self.needsReauthorization = false
             startMonitors()
+        } else if savedEnabled && !self.isAccessibilityTrusted {
+            self.needsReauthorization = true
         }
     }
 
     func refreshTrustStatus() {
         let trusted = AXIsProcessTrusted()
+        let savedEnabled = UserDefaults.standard.bool(forKey: enabledKey)
         isAccessibilityTrusted = trusted
-        if !trusted && isEnabled {
-            isEnabled = false
-            stopMonitors()
+        if trusted {
+            needsReauthorization = false
+            if savedEnabled && !isEnabled {
+                isEnabled = true
+                startMonitors()
+            }
+        } else {
+            if isEnabled {
+                isEnabled = false
+                stopMonitors()
+            }
+            needsReauthorization = savedEnabled
         }
     }
 
@@ -91,25 +107,42 @@ final class TextSelectionMonitor: ObservableObject {
             return
         }
 
-        // Present transparent privacy consent dialog before requesting Accessibility permission
+        let previouslyConsented = UserDefaults.standard.bool(forKey: enabledKey)
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "启用划词助手需要「辅助功能」权限"
-        alert.informativeText = """
-        开启后，鼠标划选文字松手时会在光标旁弹出极简胶囊（复制 / 翻译 / 问 Gemini / 存便签）。
+        if previouslyConsented {
+            alert.messageText = "需重新勾选「辅助功能」以恢复划词助手"
+            alert.informativeText = """
+            检测到应用签名发生变化（例如首次升级到稳定证书签名版），macOS 暂停了先前的辅助功能授权。
 
-        隐私与合规承诺：
-        • 气泡弹出 100% 本地离线完成，绝不后台静默上传划选内容
-        • 自动跳过密码输入框与常见密码管理器，绝不记录键盘击键
-        • 仅在你主动点击「翻译」或「问 Gemini」时，才将该段文字发送至已配置的翻译接口（有道智云）或本机官方 agy CLI 处理
-        • 随时可在菜单栏关闭或在特定应用中一键屏蔽
-        """
-        alert.addButton(withTitle: "同意并前往授权")
-        alert.addButton(withTitle: "暂不开启")
+            请在打开的「辅助功能」列表中，将 NotchIsland 关闭再重新开启（或移除后重新勾选），勾选后划词助手会自动恢复；今后同证书更新将不再需要重新授权。
+            """
+            alert.addButton(withTitle: "打开辅助功能设置")
+            alert.addButton(withTitle: "暂时关闭划词")
+        } else {
+            // Present transparent privacy consent dialog before requesting Accessibility permission
+            alert.messageText = "启用划词助手需要「辅助功能」权限"
+            alert.informativeText = """
+            开启后，鼠标划选文字松手时会在光标旁弹出极简胶囊（复制 / 翻译 / 问 Gemini / 存便签）。
+
+            隐私与合规承诺：
+            • 气泡弹出 100% 本地离线完成，绝不后台静默上传划选内容
+            • 自动跳过密码输入框与常见密码管理器，绝不记录键盘击键
+            • 仅在你主动点击「翻译」或「问 Gemini」时，才将该段文字发送至已配置的翻译接口（有道智云）或本机官方 agy CLI 处理
+            • 随时可在菜单栏关闭或在特定应用中一键屏蔽
+            """
+            alert.addButton(withTitle: "同意并前往授权")
+            alert.addButton(withTitle: "暂不开启")
+        }
 
         NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModal()
-        guard response == .alertFirstButtonReturn else { return }
+        guard response == .alertFirstButtonReturn else {
+            if previouslyConsented {
+                setEnabled(false)
+            }
+            return
+        }
 
         requestAccessibilityPermissionAndWait()
     }
@@ -119,14 +152,17 @@ final class TextSelectionMonitor: ObservableObject {
             guard AXIsProcessTrusted() else {
                 isAccessibilityTrusted = false
                 isEnabled = false
+                needsReauthorization = UserDefaults.standard.bool(forKey: enabledKey)
                 return
             }
             isAccessibilityTrusted = true
             isEnabled = true
+            needsReauthorization = false
             UserDefaults.standard.set(true, forKey: enabledKey)
             startMonitors()
         } else {
             isEnabled = false
+            needsReauthorization = false
             UserDefaults.standard.set(false, forKey: enabledKey)
             stopMonitors()
             onDismissRequested?()

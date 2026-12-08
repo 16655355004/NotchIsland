@@ -6,6 +6,14 @@ struct ShelfFileItem: Identifiable, Equatable {
     let id: UUID
     let url: URL
     let addedAt: Date
+    let isFromDownload: Bool
+
+    init(id: UUID = UUID(), url: URL, addedAt: Date = Date(), isFromDownload: Bool = false) {
+        self.id = id
+        self.url = url
+        self.addedAt = addedAt
+        self.isFromDownload = isFromDownload
+    }
 
     var name: String {
         url.lastPathComponent
@@ -13,6 +21,10 @@ struct ShelfFileItem: Identifiable, Equatable {
 
     var existsOnDisk: Bool {
         FileManager.default.fileExists(atPath: url.path)
+    }
+
+    var isImageFile: Bool {
+        ImageOCRService.isSupportedImageURL(url)
     }
 
     var fileSizeText: String {
@@ -32,24 +44,30 @@ final class FileShelfStore: ObservableObject {
     @Published private(set) var items: [ShelfFileItem] = []
     @Published private(set) var statusBanner: String?
     @Published private(set) var isArchiving: Bool = false
+    @Published private(set) var ocrRunningItemID: UUID?
 
     private let maxItems = 20
     private let storageKey = "com.dwh.NotchIsland.shelfPaths"
+    private let downloadPathsKey = "com.dwh.NotchIsland.shelfDownloadPaths"
     private var clearBannerTask: Task<Void, Never>?
 
     init() {
         loadSavedItems()
     }
 
-    func addFiles(_ urls: [URL], announce: String? = nil) {
+    func addFiles(_ urls: [URL], announce: String? = nil, isFromDownload: Bool = false) {
         var addedAny = false
         for rawURL in urls {
             let url = rawURL.standardizedFileURL
             guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else { continue }
 
             // Deduplicate by standardized path and move to front
+            let wasDownload = items.first(where: { $0.url.standardizedFileURL == url })?.isFromDownload ?? false
             items.removeAll { $0.url.standardizedFileURL == url }
-            items.insert(ShelfFileItem(id: UUID(), url: url, addedAt: Date()), at: 0)
+            items.insert(
+                ShelfFileItem(id: UUID(), url: url, addedAt: Date(), isFromDownload: isFromDownload || wasDownload),
+                at: 0
+            )
             addedAny = true
         }
 
@@ -85,6 +103,42 @@ final class FileShelfStore: ObservableObject {
     func revealInFinder(_ item: ShelfFileItem) {
         guard item.existsOnDisk else { return }
         NSWorkspace.shared.activateFileViewerSelecting([item.url])
+    }
+
+    func openFile(_ item: ShelfFileItem) {
+        guard item.existsOnDisk else { return }
+        NSWorkspace.shared.open(item.url)
+    }
+
+    func grabLatestDownload(from monitor: DownloadsMonitor) {
+        guard let latest = monitor.grabLatestDownloadURL() else {
+            showBanner("下载目录暂无可用文件")
+            return
+        }
+        addFiles([latest], announce: "已抓取下载：\(latest.lastPathComponent)", isFromDownload: true)
+    }
+
+    /// Runs offline Apple Vision OCR on an image file and copies recognized text to pasteboard.
+    func recognizeText(for item: ShelfFileItem) {
+        guard item.isImageFile, item.existsOnDisk, ocrRunningItemID == nil else { return }
+        ocrRunningItemID = item.id
+        showBanner("正在离线识字…")
+
+        let targetURL = item.url
+        Task { [weak self] in
+            let result = await ImageOCRService.recognizeText(fromFileURL: targetURL)
+            guard let self else { return }
+            self.ocrRunningItemID = nil
+            switch result {
+            case .success(let text):
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+                self.showBanner("已识别 \(text.count) 字并复制到剪贴板")
+            case .failure(let err):
+                self.showBanner(err.localizedDescription)
+            }
+        }
     }
 
     func copyPath(_ item: ShelfFileItem) {
@@ -229,15 +283,23 @@ final class FileShelfStore: ObservableObject {
 
     private func loadSavedItems() {
         guard let paths = UserDefaults.standard.stringArray(forKey: storageKey) else { return }
+        let savedDownloads = Set(UserDefaults.standard.stringArray(forKey: downloadPathsKey) ?? [])
         let loaded = paths.compactMap { path -> ShelfFileItem? in
             guard FileManager.default.fileExists(atPath: path) else { return nil }
-            return ShelfFileItem(id: UUID(), url: URL(fileURLWithPath: path), addedAt: Date())
+            return ShelfFileItem(
+                id: UUID(),
+                url: URL(fileURLWithPath: path),
+                addedAt: Date(),
+                isFromDownload: savedDownloads.contains(path)
+            )
         }
         items = Array(loaded.prefix(maxItems))
     }
 
     private func saveItems() {
         let paths = items.map { $0.url.path }
+        let downloadPaths = items.filter(\.isFromDownload).map { $0.url.path }
         UserDefaults.standard.set(paths, forKey: storageKey)
+        UserDefaults.standard.set(downloadPaths, forKey: downloadPathsKey)
     }
 }

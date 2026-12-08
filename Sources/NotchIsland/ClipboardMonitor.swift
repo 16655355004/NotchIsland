@@ -80,7 +80,12 @@ final class ClipboardMonitor: ObservableObject {
     private var isInternallySuppressed = false
     private var timer: Timer?
     private var clearCopiedFeedbackTask: Task<Void, Never>?
-    private var imageCache: [UUID: NSImage] = [:]
+    private let imageCache: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 10
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
 
     private let appSupportDir: URL
     private let imagesDir: URL
@@ -132,14 +137,16 @@ final class ClipboardMonitor: ObservableObject {
 
     func cachedImage(for entry: ClipboardEntry) -> NSImage? {
         guard entry.kind == .image else { return nil }
-        if let cached = imageCache[entry.id] {
+        let key = entry.id as NSUUID
+        if let cached = imageCache.object(forKey: key) {
             return cached
         }
         guard let url = imageURL(for: entry),
               let img = NSImage(contentsOf: url) else {
             return nil
         }
-        imageCache[entry.id] = img
+        let estimatedCost = max(1, Int(img.size.width * img.size.height * 4))
+        imageCache.setObject(img, forKey: key, cost: estimatedCost)
         return img
     }
 
@@ -217,7 +224,7 @@ final class ClipboardMonitor: ObservableObject {
 
     func remove(_ entry: ClipboardEntry) {
         items.removeAll { $0.id == entry.id }
-        imageCache.removeValue(forKey: entry.id)
+        imageCache.removeObject(forKey: entry.id as NSUUID)
         deleteImageFile(named: entry.imageFileName)
         saveItems()
     }
@@ -234,7 +241,7 @@ final class ClipboardMonitor: ObservableObject {
             items.removeAll()
         }
         for item in toRemove {
-            imageCache.removeValue(forKey: item.id)
+            imageCache.removeObject(forKey: item.id as NSUUID)
             deleteImageFile(named: item.imageFileName)
         }
         copiedItemID = nil
@@ -246,7 +253,7 @@ final class ClipboardMonitor: ObservableObject {
             deleteImageFile(named: item.imageFileName)
         }
         items.removeAll()
-        imageCache.removeAll()
+        imageCache.removeAllObjects()
         copiedItemID = nil
         saveItems()
     }
@@ -383,7 +390,8 @@ final class ClipboardMonitor: ObservableObject {
                 return
             }
 
-            imageCache[entryID] = image
+            let cost = max(1, Int(image.size.width * image.size.height * 4))
+            imageCache.setObject(image, forKey: entryID as NSUUID, cost: cost)
             let size = image.size
             let preview = "图片 (\(Int(size.width)) × \(Int(size.height)))"
             insertEntry(ClipboardEntry(
@@ -444,7 +452,7 @@ final class ClipboardMonitor: ObservableObject {
         let keepUnpinned = max(0, maxItems - pinned.count)
         let dropped = unpinned.dropFirst(keepUnpinned)
         for item in dropped {
-            imageCache.removeValue(forKey: item.id)
+            imageCache.removeObject(forKey: item.id as NSUUID)
             deleteImageFile(named: item.imageFileName)
         }
         items = pinned + Array(unpinned.prefix(keepUnpinned))

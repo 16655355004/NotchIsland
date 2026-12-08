@@ -1,4 +1,6 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Dynamic Island Compact Alert Toast (pops out of physical notch on completion / approval / failure)
 struct AlertToastBannerView: View {
@@ -8,11 +10,22 @@ struct AlertToastBannerView: View {
     let onTap: () -> Void
     let onDismiss: () -> Void
 
+    private var isQuotaAlert: Bool {
+        alert.conversationId.hasPrefix("quota-")
+    }
+
     private var accentColor: Color {
         IslandTheme.color(for: alert.kind)
     }
 
     private var iconName: String {
+        if isQuotaAlert {
+            switch alert.kind {
+            case .success: return "arrow.clockwise.circle.fill"
+            case .approval: return "gauge.with.dots.needle.33percent"
+            case .error: return "exclamationmark.triangle.fill"
+            }
+        }
         switch alert.kind {
         case .success: return "checkmark.circle.fill"
         case .approval: return "hand.raised.fill"
@@ -31,10 +44,19 @@ struct AlertToastBannerView: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    GeminiSparkleLogoView(phase: 0, size: 14, animated: false)
-                    Text("Antigravity")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.76))
+                    if isQuotaAlert {
+                        Image(systemName: "gauge.with.dots.needle.67percent")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                        Text("模型额度")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.80))
+                    } else {
+                        GeminiSparkleLogoView(phase: 0, size: 14, animated: false)
+                        Text("Antigravity")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.76))
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -79,7 +101,7 @@ struct AlertToastBannerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(alert.kind == .approval ? "去处理" : "查看")
+                Text(isQuotaAlert ? "查看额度" : (alert.kind == .approval ? "去处理" : "查看"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accentColor)
                     .padding(.horizontal, 10)
@@ -105,11 +127,22 @@ struct InlineAlertStrip: View {
     let onTap: () -> Void
     let onDismiss: () -> Void
 
+    private var isQuotaAlert: Bool {
+        alert.conversationId.hasPrefix("quota-")
+    }
+
     private var accentColor: Color {
         IslandTheme.color(for: alert.kind)
     }
 
     private var iconName: String {
+        if isQuotaAlert {
+            switch alert.kind {
+            case .success: return "arrow.clockwise.circle.fill"
+            case .approval: return "gauge.with.dots.needle.33percent"
+            case .error: return "exclamationmark.triangle.fill"
+            }
+        }
         switch alert.kind {
         case .success: return "checkmark.circle.fill"
         case .approval: return "hand.raised.fill"
@@ -339,5 +372,199 @@ struct UpdateStatusInlineBanner: View {
         default:
             EmptyView()
         }
+    }
+}
+
+// MARK: - Browser Download Completed Dynamic Island Pill (Draggable directly off the notch!)
+struct DownloadToastBannerView: View {
+    let download: DownloadedFileEvent
+    let notchWidth: CGFloat
+    let notchHeight: CGFloat
+    let onDragStarted: () -> Void
+    let onDragEnded: () -> Void
+    let onOpenFile: () -> Void
+    let onRevealFile: () -> Void
+    let onOpenShelf: () -> Void
+    let onDismiss: () -> Void
+
+    private let accentColor = IslandTheme.blue
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                HStack(spacing: 5.5) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(accentColor)
+                    Text("下载完成")
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.80))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Spacer().frame(width: notchWidth)
+
+                HStack(spacing: 4) {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .frame(height: max(notchHeight, 34))
+
+            HStack(spacing: 9) {
+                NativeFileDragHandle(
+                    urls: download.isPreview ? [] : [download.url],
+                    onDragStarted: onDragStarted,
+                    onDragEnded: onDragEnded
+                ) {
+                    HStack(spacing: 9) {
+                        Image(nsImage: fileIcon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 30, height: 30)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(download.fileName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            HStack(spacing: 5) {
+                                Text(download.fileSizeText)
+                                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.58))
+                                Text("· 按住可直接拖出")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(accentColor.opacity(0.85))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .onTapGesture(perform: onOpenShelf)
+
+                HStack(spacing: 5) {
+                    Button(action: onRevealFile) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.80))
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Color.white.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("在 Finder 中显示")
+
+                    Button(action: onOpenFile) {
+                        Text("打开")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(accentColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                Capsule()
+                                    .fill(accentColor.opacity(0.18))
+                                    .overlay(Capsule().stroke(accentColor.opacity(0.36), lineWidth: 0.7))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+        }
+        .padding(.horizontal, 22)
+    }
+
+    private var fileIcon: NSImage {
+        if !download.isPreview && FileManager.default.fileExists(atPath: download.url.path) {
+            return NSWorkspace.shared.icon(forFile: download.url.path)
+        }
+        let ext = (download.fileName as NSString).pathExtension
+        if let utType = UTType(filenameExtension: ext) {
+            return NSWorkspace.shared.icon(for: utType)
+        }
+        return NSWorkspace.shared.icon(for: .data)
+    }
+}
+
+// MARK: - Inline Download Strip (when a download finishes while the island is already expanded)
+struct InlineDownloadStrip: View {
+    let download: DownloadedFileEvent
+    let onDragStarted: () -> Void
+    let onDragEnded: () -> Void
+    let onOpenFile: () -> Void
+    let onOpenShelf: () -> Void
+    let onDismiss: () -> Void
+
+    private let accentColor = IslandTheme.blue
+
+    var body: some View {
+        HStack(spacing: 8) {
+            NativeFileDragHandle(
+                urls: download.isPreview ? [] : [download.url],
+                onDragStarted: onDragStarted,
+                onDragEnded: onDragEnded
+            ) {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(accentColor)
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("已下载：\(download.fileName)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(download.fileSizeText) · 已加入中转站，按住可直接拖出")
+                            .font(.system(size: 9.2))
+                            .foregroundStyle(.white.opacity(0.66))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .frame(maxWidth: .infinity, minHeight: 26)
+            .onTapGesture(perform: onOpenShelf)
+
+            Button(action: onOpenFile) {
+                Text("打开")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(accentColor.opacity(0.18)))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(accentColor.opacity(0.14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(accentColor.opacity(0.35), lineWidth: 0.7)
+                )
+        )
     }
 }

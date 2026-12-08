@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var agyEnv: AgyEnvironmentManager { services.agyEnv }
     private var updater: AppUpdaterService { services.updater }
     private var systemEventsMonitor: SystemEventsMonitor { services.systemEvents }
+    private var downloadsMonitor: DownloadsMonitor { services.downloadsMonitor }
     private var focusTimer: FocusTimerManager { services.focusTimer }
     private var hotKeyManager: HotKeyManager { services.hotKeys }
     private var launchAtLogin: LaunchAtLoginManager { services.launchAtLogin }
@@ -27,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var soundToggleMenuItem: NSMenuItem?
     private var liveAnimToggleMenuItem: NSMenuItem?
     private var systemEventsToggleMenuItem: NSMenuItem?
+    private var downloadsMonitorToggleMenuItem: NSMenuItem?
+    private var quotaAlertsToggleMenuItem: NSMenuItem?
     private var hotKeyToggleMenuItem: NSMenuItem?
     private var followMouseScreenMenuItem: NSMenuItem?
     private var hoverDelayMenuItem: NSMenuItem?
@@ -246,6 +249,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let testVolume = NSMenuItem(title: "预览：音量调节动效", action: #selector(previewVolumeHUD), keyEquivalent: "")
         testVolume.target = self
         previewMenu.addItem(testVolume)
+        previewMenu.addItem(.separator())
+        let testDownload = NSMenuItem(title: "预览：浏览器下载完成胶囊", action: #selector(previewDownloadToast), keyEquivalent: "")
+        testDownload.target = self
+        previewMenu.addItem(testDownload)
+        let testQuota = NSMenuItem(title: "预览：模型额度阈值提醒胶囊", action: #selector(previewQuotaToast), keyEquivalent: "")
+        testQuota.target = self
+        previewMenu.addItem(testQuota)
         previewItem.submenu = previewMenu
         menu.addItem(previewItem)
 
@@ -281,6 +291,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sysEventsItem.target = self
         prefsMenu.addItem(sysEventsItem)
         self.systemEventsToggleMenuItem = sysEventsItem
+
+        let downloadsItem = NSMenuItem(title: "浏览器下载完成后显示在灵动岛", action: #selector(toggleDownloadsMonitor), keyEquivalent: "")
+        downloadsItem.target = self
+        prefsMenu.addItem(downloadsItem)
+        self.downloadsMonitorToggleMenuItem = downloadsItem
+
+        let quotaAlertsItem = NSMenuItem(title: "模型额度阈值与重置提醒（50%/20%/10%/重置）", action: #selector(toggleQuotaAlerts), keyEquivalent: "")
+        quotaAlertsItem.target = self
+        prefsMenu.addItem(quotaAlertsItem)
+        self.quotaAlertsToggleMenuItem = quotaAlertsItem
 
         let liveAnimItem = NSMenuItem(title: "刘海实时活动动效（AGY / 倒计时）", action: #selector(toggleLiveNotchAnimation), keyEquivalent: "")
         liveAnimItem.target = self
@@ -389,6 +409,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         liveStyleHaloMenuItem?.state = currentStyle == .notchHalo ? .on : .off
         liveStyleSideEarsMenuItem?.state = currentStyle == .sideEars ? .on : .off
         systemEventsToggleMenuItem?.state = systemEventsMonitor.isEnabled ? .on : .off
+        downloadsMonitorToggleMenuItem?.state = downloadsMonitor.isEnabled ? .on : .off
+        quotaAlertsToggleMenuItem?.state = agyQuota.alertsEnabled ? .on : .off
         hotKeyToggleMenuItem?.state = hotKeyManager.isEnabled ? .on : .off
         followMouseScreenMenuItem?.state = (notchController?.displayPlacementMode == .followMouseScreen) ? .on : .off
         hoverDelayMenuItem?.state = (notchController?.hoverDelayEnabled ?? true) ? .on : .off
@@ -552,8 +574,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notchController?.previewSystemHUD(.volume(level: 0.68, isMuted: false))
     }
 
+    @objc private func previewDownloadToast() {
+        notchController?.previewDownloadToast()
+    }
+
+    @objc private func previewQuotaToast() {
+        notchController?.previewQuotaAlert()
+    }
+
     @objc private func toggleSystemEvents() {
         systemEventsMonitor.isEnabled.toggle()
+    }
+
+    @objc private func toggleDownloadsMonitor() {
+        downloadsMonitor.isEnabled.toggle()
+    }
+
+    @objc private func toggleQuotaAlerts() {
+        agyQuota.alertsEnabled.toggle()
     }
 
     @objc private func toggleAlertSound() {

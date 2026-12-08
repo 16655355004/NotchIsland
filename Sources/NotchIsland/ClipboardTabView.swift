@@ -271,7 +271,7 @@ struct ClipboardTabView: View {
                 HStack(alignment: .top, spacing: 10) {
                     // LEFT COLUMN: Scrollable history list
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 4) {
+                        LazyVStack(spacing: 4) {
                             ForEach(filteredItems) { entry in
                                 ClipboardManagerRow(
                                     entry: entry,
@@ -320,7 +320,13 @@ struct ClipboardTabView: View {
                                 if let text = item.fullText, !text.isEmpty {
                                     onAskAgy(text)
                                 }
-                            } : nil
+                            } : nil,
+                            onCopyPlainText: { text in
+                                clipboard.copyPlainText(text)
+                            },
+                            onAskAgyText: { text in
+                                onAskAgy(text)
+                            }
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -432,6 +438,22 @@ private struct ClipboardPreviewPane: View {
     let onSendToShelf: () -> Void
     let canSendToShelf: Bool
     let onAskAgy: (() -> Void)?
+    let onCopyPlainText: (String) -> Void
+    let onAskAgyText: (String) -> Void
+
+    @State private var ocrEntryID: UUID?
+    @State private var isRunningOCR: Bool = false
+    @State private var ocrText: String?
+    @State private var ocrError: String?
+    @State private var ocrCopiedFeedback: Bool = false
+
+    private var activeOCRText: String? {
+        ocrEntryID == entry.id ? ocrText : nil
+    }
+
+    private var activeOCRError: String? {
+        ocrEntryID == entry.id ? ocrError : nil
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -490,11 +512,62 @@ private struct ClipboardPreviewPane: View {
             // Inner scrollable full preview
             ScrollView(.vertical, showsIndicators: true) {
                 if entry.kind == .image, let nsImage = cachedImage {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: 162)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 7) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(maxWidth: .infinity, maxHeight: activeOCRText == nil ? 162 : 102)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        if let err = activeOCRError {
+                            Text(err)
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color(red: 1.0, green: 0.74, blue: 0.30))
+                        } else if let text = activeOCRText {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 5) {
+                                    Text("识字结果（\(text.count) 字）")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
+                                    Spacer()
+                                    Button(action: { onAskAgyText(text) }) {
+                                        Text("问 Gemini")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(Color(red: 0.62, green: 0.70, blue: 1.0))
+                                    }
+                                    .buttonStyle(.plain)
+                                    Button(action: {
+                                        onCopyPlainText(text)
+                                        ocrCopiedFeedback = true
+                                        Task {
+                                            try? await Task.sleep(for: .seconds(1.2))
+                                            ocrCopiedFeedback = false
+                                        }
+                                    }) {
+                                        Text(ocrCopiedFeedback ? "已复制" : "复制文字")
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(ocrCopiedFeedback ? Color(red: 0.28, green: 0.92, blue: 0.60) : .white.opacity(0.75))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Text(text)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.white.opacity(0.90))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.black.opacity(0.42))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .stroke(Color(red: 0.36, green: 0.72, blue: 1.0).opacity(0.24), lineWidth: 0.5)
+                                    )
+                            )
+                        }
+                    }
                 } else {
                     Text(entry.fullText ?? entry.preview)
                         .font(.system(size: 11, design: entry.kind == .url ? .monospaced : .default))
@@ -528,6 +601,33 @@ private struct ClipboardPreviewPane: View {
                 }
                 .buttonStyle(.plain)
 
+                if entry.kind == .image, let nsImage = cachedImage {
+                    Button(action: { runOCR(on: nsImage) }) {
+                        HStack(spacing: 4) {
+                            if isRunningOCR && ocrEntryID == entry.id {
+                                ProgressView()
+                                    .scaleEffect(0.45)
+                                    .frame(width: 11, height: 11)
+                            } else {
+                                Image(systemName: "text.viewfinder")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            Text(isRunningOCR && ocrEntryID == entry.id ? "识字中" : "识字")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.18))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRunningOCR)
+                    .help("使用 macOS 原生离线 Vision OCR 提取图片文字")
+                }
+
                 if let onOpenURL {
                     Button(action: onOpenURL) {
                         HStack(spacing: 4) {
@@ -558,5 +658,27 @@ private struct ClipboardPreviewPane: View {
                         .stroke(Color.white.opacity(0.08), lineWidth: 0.65)
                 )
         )
+    }
+
+    private func runOCR(on image: NSImage) {
+        let targetID = entry.id
+        ocrEntryID = targetID
+        isRunningOCR = true
+        ocrError = nil
+        ocrCopiedFeedback = false
+
+        Task {
+            let result = await ImageOCRService.recognizeText(fromImage: image)
+            guard ocrEntryID == targetID else { return }
+            isRunningOCR = false
+            switch result {
+            case .success(let text):
+                ocrText = text
+                ocrError = nil
+            case .failure(let err):
+                ocrText = nil
+                ocrError = err.localizedDescription
+            }
+        }
     }
 }

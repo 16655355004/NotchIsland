@@ -37,6 +37,7 @@ final class IslandState: ObservableObject {
     @Published var isPinned: Bool = false
     @Published var activeTab: IslandTab = .agy
     @Published var activeAlert: AgyAlertEvent?
+    @Published var activeDownload: DownloadedFileEvent?
     @Published var activeSystemHUD: SystemHUDEvent?
     @Published var isExternalFileDragTargeted: Bool = false
     @Published var isPreviewingAgyLive: Bool = false
@@ -80,6 +81,7 @@ final class NotchPanelController: NSObject {
     var updater: AppUpdaterService { services.updater }
     var portMonitor: PortMonitor { services.portMonitor }
     var systemEventsMonitor: SystemEventsMonitor { services.systemEvents }
+    var downloadsMonitor: DownloadsMonitor { services.downloadsMonitor }
     var focusTimer: FocusTimerManager { services.focusTimer }
 
     var liveNotchAnimationEnabled: Bool {
@@ -190,15 +192,21 @@ final class NotchPanelController: NSObject {
         super.init()
 
         agyMonitor.onNewAlert = { [weak self] alert in
-            self?.agyQuota.markStale()
+            self?.agyQuota.schedulePostTaskRefresh()
             self?.presentAlert(alert)
         }
         agyChat.onChatEventAlert = { [weak self] alert in
-            self?.agyQuota.markStale()
+            self?.agyQuota.schedulePostTaskRefresh()
             self?.presentAlert(alert)
+        }
+        agyQuota.onQuotaAlert = { [weak self] alert in
+            self?.presentAlert(alert, bypassDedupe: true)
         }
         systemEventsMonitor.onSystemEvent = { [weak self] event in
             self?.presentSystemHUD(event)
+        }
+        downloadsMonitor.onDownloadCompleted = { [weak self] event in
+            self?.handleDownloadCompleted(event)
         }
         focusTimer.onCompleted = { [weak self] label, mins in
             let alert = AgyAlertEvent(
@@ -256,6 +264,8 @@ final class NotchPanelController: NSObject {
         setupScreenObserver()
         setupWorkspaceObservers()
         systemEventsMonitor.start()
+        downloadsMonitor.start()
+        agyQuota.startMonitoring()
         syncLiveActivityState()
     }
 
@@ -428,6 +438,7 @@ final class NotchPanelController: NSObject {
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
         state.activeAlert = nil
+        state.activeDownload = nil
 
         panel?.orderFrontRegardless()
         panel?.ignoresMouseEvents = true
@@ -468,6 +479,7 @@ final class NotchPanelController: NSObject {
                 withAnimation(.easeOut(duration: 0.08)) {
                     self.state.isShellVisible = false
                     self.state.activeAlert = nil
+                    self.state.activeDownload = nil
                     self.state.activeSystemHUD = nil
                 }
             }
@@ -485,6 +497,7 @@ final class NotchPanelController: NSObject {
                 toastDismissWorkItem?.cancel()
                 toastDismissWorkItem = nil
                 state.activeAlert = nil
+                state.activeDownload = nil
             } else {
                 return
             }
@@ -558,6 +571,7 @@ final class NotchPanelController: NSObject {
         recentAlertFingerprints = recentAlertFingerprints.filter { now.timeIntervalSince($0.value) < 30 }
 
         agyMonitor.playAlertSound(for: alert.kind)
+        state.activeDownload = nil
         state.activeAlert = alert
 
         if state.mode == .expanded {
@@ -611,6 +625,121 @@ final class NotchPanelController: NSObject {
         scheduleToastDismiss(after: alert.kind.displayDuration)
     }
 
+    // MARK: - Browser Download Completed Dynamic Island Pill
+    func handleDownloadCompleted(_ event: DownloadedFileEvent) {
+        if !event.isPreview {
+            fileShelfStore.addFiles([event.url], announce: "已自动收入下载：\(event.fileName)", isFromDownload: true)
+        }
+
+        if agyMonitor.soundEnabled {
+            NSSound(named: NSSound.Name("Pop"))?.play()
+        }
+
+        state.activeAlert = nil
+        state.activeDownload = event
+
+        if state.mode == .expanded {
+            inlineBannerClearWorkItem?.cancel()
+            let clearWork = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.state.activeDownload?.id == event.id {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            self.state.activeDownload = nil
+                        }
+                    }
+                }
+            }
+            inlineBannerClearWorkItem = clearWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5, execute: clearWork)
+            return
+        }
+
+        closeDelayWorkItem?.cancel()
+        closeDelayWorkItem = nil
+        hideShellWorkItem?.cancel()
+        hideShellWorkItem = nil
+        toastDismissWorkItem?.cancel()
+        toastDismissWorkItem = nil
+        systemHUDDismissWorkItem?.cancel()
+        systemHUDDismissWorkItem = nil
+        state.activeSystemHUD = nil
+
+        panel?.orderFrontRegardless()
+        panel?.ignoresMouseEvents = false
+
+        if !state.isShellVisible {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                state.isShellVisible = true
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.state.isShellVisible, self.state.mode != .expanded else { return }
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                    self.state.mode = .toast
+                }
+            }
+        } else {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.80)) {
+                state.mode = .toast
+            }
+        }
+
+        scheduleToastDismiss(after: 6.5)
+    }
+
+    func previewDownloadToast() {
+        if let realLatest = downloadsMonitor.grabLatestDownloadURL() {
+            let event = DownloadedFileEvent(url: realLatest, isPreview: false)
+            handleDownloadCompleted(event)
+            return
+        }
+        let sampleURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads/NotchIsland-Demo.pdf")
+        let sample = DownloadedFileEvent(url: sampleURL, isPreview: true)
+        handleDownloadCompleted(sample)
+    }
+
+    func openActiveDownloadFile() {
+        guard let download = state.activeDownload else { return }
+        dismissDownloadToast()
+        if !download.isPreview && FileManager.default.fileExists(atPath: download.url.path) {
+            NSWorkspace.shared.open(download.url)
+        } else {
+            openTab(.shelf, pin: true)
+        }
+    }
+
+    func revealActiveDownloadFile() {
+        guard let download = state.activeDownload else { return }
+        dismissDownloadToast()
+        if !download.isPreview && FileManager.default.fileExists(atPath: download.url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([download.url])
+        } else {
+            openTab(.shelf, pin: true)
+        }
+    }
+
+    func openShelfFromDownloadToast() {
+        toastDismissWorkItem?.cancel()
+        toastDismissWorkItem = nil
+        state.activeDownload = nil
+        openTab(.shelf, pin: true)
+    }
+
+    func dismissDownloadToast() {
+        toastDismissWorkItem?.cancel()
+        toastDismissWorkItem = nil
+        if state.mode == .toast {
+            collapse()
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                state.activeDownload = nil
+            }
+        }
+    }
+
     func dismissToast() {
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
@@ -628,12 +757,23 @@ final class NotchPanelController: NSObject {
         toastDismissWorkItem?.cancel()
         toastDismissWorkItem = nil
         state.activeAlert = nil
+        state.activeDownload = nil
+
+        if let alert, alert.conversationId.hasPrefix("quota-") {
+            agyQuota.pendingOpenQuotaTab = true
+            openTab(.agy, pin: true)
+            return
+        }
 
         if let alert, alert.kind == .approval {
             agyMonitor.focusAntigravityApp()
         }
         state.activeTab = .agy
         expand()
+    }
+
+    func previewQuotaAlert() {
+        presentAlert(agyQuota.makePreviewQuotaAlert(), bypassDedupe: true)
     }
 
     func triggerPreviewAlert(kind: AgyAlertKind) {
@@ -664,7 +804,7 @@ final class NotchPanelController: NSObject {
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.state.mode == .toast else { return }
-                if self.state.geometry.toastHitRect.contains(NSEvent.mouseLocation) {
+                if self.isDraggingOutFromShelf || self.state.geometry.toastHitRect.contains(NSEvent.mouseLocation) {
                     self.scheduleToastDismiss(after: 1.0)
                     return
                 }
@@ -717,6 +857,10 @@ final class NotchPanelController: NSObject {
             },
             onToastTap: { [weak self] in self?.handleToastAction() },
             onToastDismiss: { [weak self] in self?.dismissToast() },
+            onDownloadOpenFile: { [weak self] in self?.openActiveDownloadFile() },
+            onDownloadRevealFile: { [weak self] in self?.revealActiveDownloadFile() },
+            onDownloadOpenShelf: { [weak self] in self?.openShelfFromDownloadToast() },
+            onDownloadDismiss: { [weak self] in self?.dismissDownloadToast() },
             onSendToShelf: { [weak self] urls in
                 guard let self else { return }
                 self.fileShelfStore.addFiles(urls, announce: "已从剪贴板转存")
@@ -787,6 +931,9 @@ final class NotchPanelController: NSObject {
                 self.repositionForCurrentScreen()
                 self.agyEnv.refreshStatus()
                 self.agyQuota.markStale()
+                if self.agyQuota.alertsEnabled {
+                    self.agyQuota.refreshIfStale()
+                }
                 self.agyMonitor.reconcileActiveSessionsIfNeeded()
                 self.syncLiveActivityState()
             }
@@ -966,7 +1113,7 @@ final class NotchPanelController: NSObject {
             }
 
         case .toast:
-            guard NSEvent.pressedMouseButtons == 0 else { return }
+            guard NSEvent.pressedMouseButtons == 0, !isDraggingOutFromShelf else { return }
             if state.geometry.collapsedTriggerRect.contains(location) {
                 scheduleHoverExpand()
             } else {
@@ -1048,9 +1195,32 @@ final class NotchPanelController: NSObject {
         systemHUDDismissWorkItem = nil
         state.activeSystemHUD = nil
 
+        // If expanding while a toast/download banner is visible, ensure the promoted inline strip auto-clears
+        if state.activeDownload != nil || state.activeAlert != nil {
+            let promotedDownloadID = state.activeDownload?.id
+            let promotedAlertID = state.activeAlert?.id
+            inlineBannerClearWorkItem?.cancel()
+            let clearWork = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        if let pid = promotedDownloadID, self.state.activeDownload?.id == pid {
+                            self.state.activeDownload = nil
+                        }
+                        if let aid = promotedAlertID, self.state.activeAlert?.id == aid {
+                            self.state.activeAlert = nil
+                        }
+                    }
+                }
+            }
+            inlineBannerClearWorkItem = clearWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: clearWork)
+        }
+
         panel?.orderFrontRegardless()
         panel?.ignoresMouseEvents = false
         metricsMonitor.setActive(true)
+        services.selectionMonitor.refreshTrustStatus()
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
         if state.activeTab == .agy {
             agyEnv.refreshStatus()
@@ -1119,6 +1289,7 @@ final class NotchPanelController: NSObject {
         if shouldShowLiveActivity {
             // Smoothly morph directly into Google Live Activity notch ears while AGY is still running
             state.activeAlert = nil
+            state.activeDownload = nil
             withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                 state.mode = .liveActivity
             }

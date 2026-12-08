@@ -172,6 +172,7 @@ struct AntigravityHubView: View {
     @State private var draftPrompt: String = ""
     @State private var isThinkingExpanded: Bool = false
     @State private var isConfirmingCliInstall: Bool = false
+    @AppStorage("com.dwh.NotchIsland.agyStepsCollapsed") private var isStepsSidebarCollapsed: Bool = false
     @Namespace private var subModeNamespace
 
     var body: some View {
@@ -200,9 +201,24 @@ struct AntigravityHubView: View {
                 quota.refreshIfStale()
             }
             consumePendingDraftIfNeeded()
+            consumePendingQuotaOpenIfNeeded()
         }
         .onChange(of: chat.pendingDraftPrompt) { _, _ in
             consumePendingDraftIfNeeded()
+        }
+        .onChange(of: quota.pendingOpenQuotaTab) { _, _ in
+            consumePendingQuotaOpenIfNeeded()
+        }
+    }
+
+    private func consumePendingQuotaOpenIfNeeded() {
+        if quota.pendingOpenQuotaTab {
+            quota.pendingOpenQuotaTab = false
+            withAnimation(IslandMotion.tabSwitch) {
+                subMode = .quota
+            }
+            onEditingEnded()
+            quota.refreshIfStale()
         }
     }
 
@@ -520,6 +536,29 @@ struct AntigravityHubView: View {
                         .help("自动将只读状态 Hook 注册到 ~/.gemini/config/hooks.json")
                     }
 
+                    if monitor.displayedSession != nil {
+                        Button(action: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                isStepsSidebarCollapsed.toggle()
+                            }
+                        }) {
+                            HStack(spacing: 3) {
+                                Image(systemName: isStepsSidebarCollapsed ? "sidebar.left" : "rectangle.leadinghalf.inset.filled")
+                                    .font(.system(size: 9, weight: .semibold))
+                                Text(isStepsSidebarCollapsed ? "展开步骤" : "全宽阅读")
+                                    .font(.system(size: 9.5, weight: .medium))
+                            }
+                            .foregroundStyle(isStepsSidebarCollapsed ? IslandTheme.blue : .white.opacity(0.76))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule().fill(isStepsSidebarCollapsed ? IslandTheme.blue.opacity(0.16) : Color.white.opacity(0.08))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(isStepsSidebarCollapsed ? "展开左侧步骤清单栏" : "收起左侧步骤栏，扩大右侧对话阅读区")
+                    }
+
                     Button(action: { monitor.focusAntigravityApp() }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.up.forward.app")
@@ -584,39 +623,41 @@ struct AntigravityHubView: View {
                     }
                 }
             } else {
-                HStack(spacing: 6) {
-                    Text(quota.isLoading ? "查询中…" : quota.relativeUpdatedText)
-                        .font(.system(size: 9.5, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.42))
+                TimelineView(.periodic(from: .now, by: 15.0)) { ctx in
+                    HStack(spacing: 6) {
+                        Text(quota.isLoading ? "同步中…" : quota.relativeUpdatedText(relativeTo: ctx.date))
+                            .font(.system(size: 9.5, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.45))
 
-                    Button(action: { quota.refresh(force: true) }) {
-                        HStack(spacing: 3.5) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 9, weight: .semibold))
-                                .rotationEffect(.degrees(quota.isLoading ? 360 : 0))
-                                .animation(
-                                    quota.isLoading
-                                        ? .linear(duration: 0.75).repeatForever(autoreverses: false)
-                                        : .default,
-                                    value: quota.isLoading
-                                )
-                            Text("刷新")
-                                .font(.system(size: 9.5, weight: .medium))
+                        Button(action: { quota.refresh(force: true) }) {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .rotationEffect(.degrees(quota.isLoading ? 360 : 0))
+                                    .animation(
+                                        quota.isLoading
+                                            ? .linear(duration: 0.75).repeatForever(autoreverses: false)
+                                            : .default,
+                                        value: quota.isLoading
+                                    )
+                                Text("刷新")
+                                    .font(.system(size: 9.5, weight: .medium))
+                            }
+                            .foregroundStyle(.white.opacity(0.84))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.white.opacity(0.10)))
                         }
-                        .foregroundStyle(.white.opacity(0.82))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
+                        .buttonStyle(.plain)
+                        .disabled(quota.isLoading)
+                        .help("通过官方 agy usage --json 立即刷新当前登录账号的额度")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(quota.isLoading)
-                    .help("通过官方 agy usage --json 立即刷新当前登录账号的额度")
                 }
             }
         }
     }
 
-    // MARK: - SubMode 1: Widescreen 2-Column Live Read-Only Antigravity Session Viewer
+    // MARK: - SubMode 1: Adaptive Live Read-Only Antigravity Session Viewer (Dynamic AI Logo + Collapsible Steps)
     private var liveSessionViewer: some View {
         let session = monitor.displayedSession
         let transcript = monitor.activeTranscript?.sessionID == session?.id ? monitor.activeTranscript : nil
@@ -628,304 +669,276 @@ struct AntigravityHubView: View {
             }
         }()
         let stateColor = colorForState(session?.status ?? .idle)
+        let activeModelName: String? = {
+            if let tm = transcript?.latestModel, !tm.isEmpty { return tm }
+            if let sm = session?.model, !sm.isEmpty { return sm }
+            return nil
+        }()
+        let activeBrand = AIBrand.resolve(modelName: activeModelName)
+        let brandLogo = BrandLogoLoader.logo(for: activeBrand)
 
         return Group {
             if let session {
-                HStack(alignment: .top, spacing: 10) {
-                    // LEFT COLUMN: Status + Progress + Steps Checklist + Session Switcher
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(stateColor)
-                                .frame(width: 7.5, height: 7.5)
-                                .shadow(color: stateColor.opacity(0.85), radius: 4)
+                let focusText: String = {
+                    if !session.focus.isEmpty { return session.focus }
+                    if let f = transcript?.latestFocus, !f.isEmpty { return f }
+                    return session.title.isEmpty ? "等待任务更新…" : session.title
+                }()
 
-                            Text(session.effectiveStatusLabel)
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(stateColor)
+                if isStepsSidebarCollapsed {
+                    // FULL-WIDTH READING MODE: Slim top summary/progress strip + 100% full-width conversation with AI logo backdrop
+                    VStack(spacing: 7) {
+                        compactSessionHeaderBar(
+                            session: session,
+                            transcript: transcript,
+                            effectiveSteps: effectiveSteps,
+                            focusText: focusText,
+                            stateColor: stateColor,
+                            activeBrand: activeBrand,
+                            brandLogo: brandLogo
+                        )
 
-                            Text("· \(session.workspace)")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.88))
-                                .lineLimit(1)
-
-                            Spacer()
-
-                            if session.status == .running || session.status == .needsApproval {
-                                Button(action: { monitor.dismissActiveSessionState(session.id) }) {
-                                    Image(systemName: "stop.circle")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(.white.opacity(0.45))
-                                }
-                                .buttonStyle(.plain)
-                                .help("手动结束当前进行中状态（如已撤回对话）")
-                            }
-
-                            if session.status == .running {
-                                TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
-                                    let turnStart = monitor.effectiveTurnStartedAt(for: session)
-                                    let sec = max(0, Int(ctx.date.timeIntervalSince1970 - turnStart))
-                                    if sec < 36000 {
-                                        Text(String(format: "%02d:%02d", sec / 60, sec % 60))
-                                            .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                            .foregroundStyle(IslandTheme.blue.opacity(0.85))
-                                            .contentTransition(.numericText())
-                                    } else {
-                                        Text(session.relativeUpdatedText)
-                                            .font(.system(size: 9.5, design: .rounded))
-                                            .foregroundStyle(.white.opacity(0.42))
-                                    }
-                                }
-                            } else {
-                                Text(session.relativeUpdatedText)
-                                    .font(.system(size: 9.5, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.42))
-                            }
-                        }
-
-                        // Current live focus
-                        let focusText: String = {
-                            if !session.focus.isEmpty { return session.focus }
-                            if let f = transcript?.latestFocus, !f.isEmpty { return f }
-                            return session.title.isEmpty ? "等待任务更新…" : session.title
-                        }()
-
-                        Text(focusText)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(session.status == .needsApproval ? Color(red: 1.0, green: 0.80, blue: 0.35) : .white.opacity(0.92))
-                            .lineLimit(2)
-
-                        // Token & model micro metadata
-                        HStack(spacing: 5) {
-                            if let tok = transcript?.formattedTokens, !tok.isEmpty {
-                                Text(tok)
-                                    .font(.system(size: 9, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.50))
-                                    .padding(.horizontal, 5.5)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(Color.white.opacity(0.06)))
-                            }
-                            if !session.lastTool.isEmpty {
-                                Text(session.lastTool)
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.48))
-                                    .lineLimit(1)
-                            }
-                        }
-
-                        // Steps progress bar + checklist
-                        if !effectiveSteps.isEmpty {
-                            let doneCount = effectiveSteps.filter(\.isDone).count
-                            let ratio = Double(doneCount) / Double(effectiveSteps.count)
-
-                            Rectangle()
-                                .fill(Color.white.opacity(0.07))
-                                .frame(height: 0.6)
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 7) {
-                                    GeometryReader { proxy in
-                                        ZStack(alignment: .leading) {
-                                            Capsule().fill(Color.white.opacity(0.09))
-                                            Capsule()
-                                                .fill(
-                                                    LinearGradient(
-                                                        colors: [Color(red: 0.50, green: 0.44, blue: 1.0), stateColor],
-                                                        startPoint: .leading,
-                                                        endPoint: .trailing
-                                                    )
-                                                )
-                                                .frame(width: max(6, proxy.size.width * ratio))
-                                                .animation(.easeOut(duration: 0.3), value: ratio)
-                                        }
-                                    }
-                                    .frame(height: 4.5)
-
-                                    Text("\(doneCount)/\(effectiveSteps.count) 步")
-                                        .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(.white.opacity(0.72))
-                                }
-
-                                ScrollView(.vertical, showsIndicators: false) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        ForEach(Array(effectiveSteps.enumerated()).reversed(), id: \.offset) { index, step in
-                                            HStack(alignment: .top, spacing: 5) {
-                                                Image(systemName: stepIcon(step))
-                                                    .font(.system(size: 9, weight: .semibold))
-                                                    .foregroundStyle(stepColor(step))
-                                                    .padding(.top, 1.5)
-                                                Text("\(index + 1). \(step.title)")
-                                                    .font(.system(size: 10, weight: step.isInProgress ? .semibold : .regular))
-                                                    .foregroundStyle(step.isInProgress ? .white : (step.isDone ? .white.opacity(0.58) : .white.opacity(0.42)))
-                                                    .lineLimit(2)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            .frame(maxHeight: .infinity)
-                        } else {
-                            Spacer(minLength: 0)
-                        }
-
-                        // Compact multi-session selector at bottom of left column
-                        if monitor.sessions.count > 1 {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.07))
-                                .frame(height: 0.6)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                if monitor.activeSessionCount > 1 {
-                                    HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(IslandTheme.blue)
-                                            .frame(width: 5, height: 5)
-                                            .shadow(color: IslandTheme.blue.opacity(0.9), radius: 2.5)
-                                        Text("\(monitor.activeSessionCount) 个任务并行中 · 点击切换")
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(IslandTheme.blue.opacity(0.92))
-                                    }
-                                }
-
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 4) {
-                                        ForEach(monitor.sessions.prefix(6)) { item in
-                                            let selected = item.id == session.id
-                                            let dot = colorForState(item.status)
-                                            let isLive = item.status == .running || item.status == .needsApproval
-                                            Button(action: { monitor.selectSession(item.id) }) {
-                                                HStack(spacing: 4) {
-                                                    Circle()
-                                                        .fill(dot)
-                                                        .frame(width: 5.5, height: 5.5)
-                                                        .shadow(color: isLive ? dot.opacity(0.9) : .clear, radius: 2.5)
-                                                    Text(item.title.isEmpty ? item.workspace : item.title)
-                                                        .font(.system(size: 9.5, weight: selected ? .semibold : .regular))
-                                                        .foregroundStyle(selected ? .white : .white.opacity(isLive ? 0.78 : 0.55))
-                                                        .lineLimit(1)
-                                                        .frame(maxWidth: 92, alignment: .leading)
-                                                }
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3.5)
-                                                .background(
-                                                    Capsule()
-                                                        .fill(selected ? Color.white.opacity(0.14) : (isLive ? dot.opacity(0.12) : Color.white.opacity(0.05)))
-                                                        .overlay(
-                                                            Capsule().stroke(selected ? dot.opacity(0.55) : (isLive ? dot.opacity(0.28) : Color.clear), lineWidth: 0.6)
-                                                        )
-                                                )
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 10)
-                    .frame(width: 226)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .background(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [stateColor.opacity(0.11), Color.white.opacity(0.045)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                    .stroke(stateColor.opacity(0.28), lineWidth: 0.75)
-                            )
-                    )
-
-                    // RIGHT COLUMN: Latest Thinking Process + Conversation Timeline
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 7) {
-                            if let thinking = transcript?.latestThinking, !thinking.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Button(action: {
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            isThinkingExpanded.toggle()
-                                        }
-                                    }) {
-                                        HStack(spacing: 5) {
-                                            Image(systemName: "brain.head.profile")
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(Color(red: 0.68, green: 0.56, blue: 1.0))
-                                            Text("最新思考过程")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(Color(red: 0.78, green: 0.70, blue: 1.0))
-
-                                            Spacer()
-
-                                            HStack(spacing: 3) {
-                                                Text(isThinkingExpanded ? "收起" : "展开")
-                                                    .font(.system(size: 9.5, weight: .medium))
-                                                Image(systemName: isThinkingExpanded ? "chevron.down" : "chevron.right")
-                                                    .font(.system(size: 8, weight: .semibold))
-                                            }
-                                            .foregroundStyle(.white.opacity(0.52))
-                                        }
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if isThinkingExpanded {
-                                        ScrollView(.vertical, showsIndicators: true) {
-                                            Text(thinking)
-                                                .font(.system(size: 10.5))
-                                                .lineSpacing(2)
-                                                .foregroundStyle(.white.opacity(0.80))
-                                                .textSelection(.enabled)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                        }
-                                        .frame(maxHeight: 92)
-                                    }
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(Color(red: 0.48, green: 0.36, blue: 0.96).opacity(0.13))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                .stroke(Color(red: 0.58, green: 0.48, blue: 1.0).opacity(0.26), lineWidth: 0.6)
-                                        )
-                                )
-                            }
-
-                            if let entries = transcript?.entries, !entries.isEmpty {
-                                ForEach(entries.reversed()) { entry in
-                                    TranscriptTimelineRow(
-                                        entry: entry,
-                                        isCopied: monitor.copiedEntryID == entry.id,
-                                        onCopy: { monitor.copyText(entry.text, entryID: entry.id) }
-                                    )
-                                }
-                            } else {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "text.bubble")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.white.opacity(0.32))
-                                    Text("等待该会话写入最新进度与对话记录…")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.white.opacity(0.42))
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(Color.white.opacity(0.035))
-                                )
-                            }
-                        }
-                        .padding(.vertical, 1)
+                        sessionConversationPanel(
+                            transcript: transcript,
+                            activeBrand: activeBrand,
+                            brandLogo: brandLogo
+                        )
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    // ADAPTIVE 2-COLUMN MODE: Compact 168pt (no steps) / 192pt (with steps) left sidebar + spacious right conversation
+                    let leftWidth: CGFloat = effectiveSteps.isEmpty ? 168 : 192
+                    HStack(alignment: .top, spacing: 9) {
+                        // LEFT COLUMN: Dynamic AI Brand Logo + Status + Adaptive Steps Checklist + Session Switcher
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack(spacing: 6) {
+                                // Dynamic Official AI Logo (Gemini / Claude) with live status badge
+                                ZStack(alignment: .bottomTrailing) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(activeBrand.accentColor.opacity(0.16))
+                                            .frame(width: 22, height: 22)
+                                        if let brandLogo {
+                                            Image(nsImage: brandLogo)
+                                                .resizable()
+                                                .interpolation(.high)
+                                                .aspectRatio(contentMode: .fit)
+                                                .frame(width: 14, height: 14)
+                                        } else {
+                                            Circle()
+                                                .fill(stateColor)
+                                                .frame(width: 8, height: 8)
+                                        }
+                                    }
+
+                                    Circle()
+                                        .fill(stateColor)
+                                        .frame(width: 6.5, height: 6.5)
+                                        .overlay(Circle().stroke(Color.black, lineWidth: 1))
+                                        .offset(x: 2, y: 2)
+                                }
+
+                                VStack(alignment: .leading, spacing: 0.5) {
+                                    HStack(spacing: 4) {
+                                        Text(session.effectiveStatusLabel)
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(stateColor)
+                                            .lineLimit(1)
+
+                                        Spacer(minLength: 2)
+
+                                        if session.status == .running || session.status == .needsApproval {
+                                            Button(action: { monitor.dismissActiveSessionState(session.id) }) {
+                                                Image(systemName: "stop.circle")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundStyle(.white.opacity(0.45))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .help("手动结束当前进行中状态（如已撤回对话）")
+                                        }
+
+                                        sessionTimeLabel(session: session)
+                                    }
+
+                                    Text(session.workspace)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.64))
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            // Current live focus
+                            Text(focusText)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(session.status == .needsApproval ? Color(red: 1.0, green: 0.80, blue: 0.35) : .white.opacity(0.92))
+                                .lineLimit(2)
+
+                            // Token & tool micro metadata
+                            HStack(spacing: 4) {
+                                if let tok = transcript?.formattedTokens, !tok.isEmpty {
+                                    Text(tok)
+                                        .font(.system(size: 8.5, design: .monospaced))
+                                        .foregroundStyle(.white.opacity(0.52))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(Color.white.opacity(0.06)))
+                                }
+                                if !session.lastTool.isEmpty {
+                                    Text(session.lastTool)
+                                        .font(.system(size: 8.5, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.48))
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            // Steps progress bar + ascending checklist
+                            if !effectiveSteps.isEmpty {
+                                let doneCount = effectiveSteps.filter(\.isDone).count
+                                let ratio = Double(doneCount) / Double(effectiveSteps.count)
+
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.07))
+                                    .frame(height: 0.6)
+
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        GeometryReader { proxy in
+                                            ZStack(alignment: .leading) {
+                                                Capsule().fill(Color.white.opacity(0.09))
+                                                Capsule()
+                                                    .fill(
+                                                        LinearGradient(
+                                                            colors: [activeBrand.accentColor, stateColor],
+                                                            startPoint: .leading,
+                                                            endPoint: .trailing
+                                                        )
+                                                    )
+                                                    .frame(width: max(6, proxy.size.width * ratio))
+                                                    .animation(.easeOut(duration: 0.3), value: ratio)
+                                            }
+                                        }
+                                        .frame(height: 4)
+
+                                        Text("\(doneCount)/\(effectiveSteps.count)")
+                                            .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(.white.opacity(0.72))
+                                    }
+
+                                    ScrollViewReader { stepProxy in
+                                        ScrollView(.vertical, showsIndicators: false) {
+                                            VStack(alignment: .leading, spacing: 3.5) {
+                                                ForEach(Array(effectiveSteps.enumerated()), id: \.offset) { index, step in
+                                                    HStack(alignment: .top, spacing: 4.5) {
+                                                        Image(systemName: stepIcon(step))
+                                                            .font(.system(size: 8.5, weight: .semibold))
+                                                            .foregroundStyle(stepColor(step))
+                                                            .padding(.top, 1.5)
+                                                        Text("\(index + 1). \(step.title)")
+                                                            .font(.system(size: 9.8, weight: step.isInProgress ? .semibold : .regular))
+                                                            .foregroundStyle(step.isInProgress ? .white : (step.isDone ? .white.opacity(0.58) : .white.opacity(0.42)))
+                                                            .lineLimit(2)
+                                                    }
+                                                    .id(index)
+                                                }
+                                            }
+                                        }
+                                        .onAppear {
+                                            if let activeIdx = effectiveSteps.firstIndex(where: \.isInProgress) {
+                                                stepProxy.scrollTo(activeIdx, anchor: .center)
+                                            }
+                                        }
+                                        .onChange(of: effectiveSteps) { _, updated in
+                                            if let activeIdx = updated.firstIndex(where: \.isInProgress) {
+                                                withAnimation(.easeOut(duration: 0.2)) {
+                                                    stepProxy.scrollTo(activeIdx, anchor: .center)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .frame(maxHeight: .infinity)
+                            } else {
+                                Spacer(minLength: 0)
+                            }
+
+                            // Compact multi-session selector at bottom of left column
+                            if monitor.sessions.count > 1 {
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.07))
+                                    .frame(height: 0.6)
+
+                                VStack(alignment: .leading, spacing: 3.5) {
+                                    if monitor.activeSessionCount > 1 {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(IslandTheme.blue)
+                                                .frame(width: 5, height: 5)
+                                            Text("\(monitor.activeSessionCount) 并行 · 切换")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                                .foregroundStyle(IslandTheme.blue.opacity(0.92))
+                                        }
+                                    }
+
+                                    ScrollView(.horizontal, showsIndicators: false) {
+                                        HStack(spacing: 4) {
+                                            ForEach(monitor.sessions.prefix(6)) { item in
+                                                let selected = item.id == session.id
+                                                let dot = colorForState(item.status)
+                                                let isLive = item.status == .running || item.status == .needsApproval
+                                                Button(action: { monitor.selectSession(item.id) }) {
+                                                    HStack(spacing: 3.5) {
+                                                        Circle()
+                                                            .fill(dot)
+                                                            .frame(width: 5, height: 5)
+                                                        Text(item.title.isEmpty ? item.workspace : item.title)
+                                                            .font(.system(size: 9, weight: selected ? .semibold : .regular))
+                                                            .foregroundStyle(selected ? .white : .white.opacity(isLive ? 0.78 : 0.55))
+                                                            .lineLimit(1)
+                                                            .frame(maxWidth: 78, alignment: .leading)
+                                                    }
+                                                    .padding(.horizontal, 6.5)
+                                                    .padding(.vertical, 3)
+                                                    .background(
+                                                        Capsule()
+                                                            .fill(selected ? Color.white.opacity(0.14) : (isLive ? dot.opacity(0.12) : Color.white.opacity(0.05)))
+                                                            .overlay(
+                                                                Capsule().stroke(selected ? dot.opacity(0.55) : (isLive ? dot.opacity(0.28) : Color.clear), lineWidth: 0.6)
+                                                            )
+                                                    )
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 9.5)
+                        .padding(.vertical, 9)
+                        .frame(width: leftWidth)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [activeBrand.accentColor.opacity(0.10), Color.white.opacity(0.035)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .stroke(activeBrand.accentColor.opacity(0.24), lineWidth: 0.7)
+                                )
+                        )
+
+                        // RIGHT COLUMN: Latest Thinking + Reversed Conversation Timeline with Dynamic AI Logo Background
+                        sessionConversationPanel(
+                            transcript: transcript,
+                            activeBrand: activeBrand,
+                            brandLogo: brandLogo
+                        )
+                    }
                 }
             } else {
                 VStack(spacing: 9) {
@@ -978,6 +991,269 @@ struct AntigravityHubView: View {
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func sessionTimeLabel(session: AgySessionStatus) -> some View {
+        if session.status == .running {
+            TimelineView(.periodic(from: .now, by: 1.0)) { ctx in
+                let turnStart = monitor.effectiveTurnStartedAt(for: session)
+                let sec = max(0, Int(ctx.date.timeIntervalSince1970 - turnStart))
+                if sec < 36000 {
+                    Text(String(format: "%02d:%02d", sec / 60, sec % 60))
+                        .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(IslandTheme.blue.opacity(0.85))
+                        .contentTransition(.numericText())
+                } else {
+                    Text(session.relativeUpdatedText)
+                        .font(.system(size: 9, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.42))
+                }
+            }
+        } else {
+            Text(session.relativeUpdatedText)
+                .font(.system(size: 9, design: .rounded))
+                .foregroundStyle(.white.opacity(0.42))
+        }
+    }
+
+    private func compactSessionHeaderBar(
+        session: AgySessionStatus,
+        transcript: AgyTranscriptSnapshot?,
+        effectiveSteps: [AgyStepItem],
+        focusText: String,
+        stateColor: Color,
+        activeBrand: AIBrand,
+        brandLogo: NSImage?
+    ) -> some View {
+        let doneCount = effectiveSteps.filter(\.isDone).count
+        let activeStepTitle = effectiveSteps.first(where: \.isInProgress)?.title ?? effectiveSteps.last?.title
+
+        return HStack(spacing: 7) {
+            ZStack(alignment: .bottomTrailing) {
+                if let brandLogo {
+                    Image(nsImage: brandLogo)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 15, height: 15)
+                } else {
+                    Circle().fill(stateColor).frame(width: 8, height: 8)
+                }
+                Circle()
+                    .fill(stateColor)
+                    .frame(width: 5.5, height: 5.5)
+                    .overlay(Circle().stroke(Color.black, lineWidth: 0.9))
+                    .offset(x: 2, y: 2)
+            }
+
+            Text(session.effectiveStatusLabel)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(stateColor)
+                .lineLimit(1)
+
+            Text("· \(session.workspace)")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.74))
+                .lineLimit(1)
+
+            if !effectiveSteps.isEmpty {
+                Button(action: {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        isStepsSidebarCollapsed = false
+                    }
+                }) {
+                    HStack(spacing: 4) {
+                        Text("\(doneCount)/\(effectiveSteps.count) 步")
+                            .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(activeBrand.accentColor)
+                        if let activeStepTitle, !activeStepTitle.isEmpty {
+                            Text(activeStepTitle)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.84))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule()
+                            .fill(activeBrand.accentColor.opacity(0.14))
+                            .overlay(Capsule().stroke(activeBrand.accentColor.opacity(0.28), lineWidth: 0.5))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("点击展开完整步骤清单")
+            } else {
+                Text(focusText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.66))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 4)
+
+            if let tok = transcript?.formattedTokens, !tok.isEmpty {
+                Text(tok)
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+
+            sessionTimeLabel(session: session)
+
+            if monitor.sessions.count > 1 {
+                Menu {
+                    ForEach(monitor.sessions.prefix(6)) { item in
+                        Button(action: { monitor.selectSession(item.id) }) {
+                            Text((item.id == session.id ? "✓ " : "") + (item.title.isEmpty ? item.workspace : item.title))
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 2.5) {
+                        Text("\(monitor.sessions.count) 会话")
+                            .font(.system(size: 9, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5, weight: .bold))
+                    }
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(Color.white.opacity(0.09)))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(activeBrand.accentColor.opacity(0.09))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(activeBrand.accentColor.opacity(0.22), lineWidth: 0.6)
+                )
+        )
+    }
+
+    private func sessionConversationPanel(
+        transcript: AgyTranscriptSnapshot?,
+        activeBrand: AIBrand,
+        brandLogo: NSImage?
+    ) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 7) {
+                if let thinking = transcript?.latestThinking, !thinking.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                isThinkingExpanded.toggle()
+                            }
+                        }) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "brain.head.profile")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.68, green: 0.56, blue: 1.0))
+                                Text("最新思考过程")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.78, green: 0.70, blue: 1.0))
+
+                                Spacer()
+
+                                HStack(spacing: 3) {
+                                    Text(isThinkingExpanded ? "收起" : "展开")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                    Image(systemName: isThinkingExpanded ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 8, weight: .semibold))
+                                }
+                                .foregroundStyle(.white.opacity(0.52))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if isThinkingExpanded {
+                            ScrollView(.vertical, showsIndicators: true) {
+                                Text(thinking)
+                                    .font(.system(size: 10.5))
+                                    .lineSpacing(2)
+                                    .foregroundStyle(.white.opacity(0.80))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxHeight: 92)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Color.black.opacity(0.54))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(Color(red: 0.58, green: 0.48, blue: 1.0).opacity(0.28), lineWidth: 0.6)
+                            )
+                    )
+                }
+
+                if let entries = transcript?.entries, !entries.isEmpty {
+                    ForEach(entries.reversed()) { entry in
+                        TranscriptTimelineRow(
+                            entry: entry,
+                            brand: activeBrand,
+                            brandLogo: brandLogo,
+                            isCopied: monitor.copiedEntryID == entry.id,
+                            onCopy: { monitor.copyText(entry.text, entryID: entry.id) }
+                        )
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "text.bubble")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.32))
+                        Text("等待该会话写入最新进度与对话记录…")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.white.opacity(0.42))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Color.black.opacity(0.45))
+                    )
+                }
+            }
+            .padding(7)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            ZStack {
+                LinearGradient(
+                    colors: [activeBrand.accentColor.opacity(0.06), Color.white.opacity(0.02)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                if let brandLogo {
+                    Image(nsImage: brandLogo)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 162, height: 162)
+                        .opacity(activeBrand == .gemini ? 0.16 : 0.15)
+                        .offset(x: 48, y: 28)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(activeBrand.accentColor.opacity(0.16), lineWidth: 0.6)
+            )
+        }
     }
 
     // MARK: - SubMode 2: Official Safe `agy --sandbox` Quick Chat
@@ -1110,173 +1386,357 @@ struct AntigravityHubView: View {
 
     // MARK: - SubMode 3: Official Compliant Model Quota (`agy usage --json`)
     private var quotaOverviewSection: some View {
-        VStack(spacing: 8) {
-            if let error = quota.errorMessage, quota.groups.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Color(red: 1.0, green: 0.74, blue: 0.24))
-                    Text(error)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.82))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                    Button(action: { quota.refresh(force: true) }) {
-                        Text("重新查询")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(Color.white.opacity(0.14)))
+        TimelineView(.periodic(from: .now, by: 30.0)) { ctx in
+            VStack(spacing: 7) {
+                if let error = quota.errorMessage, !quota.groups.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(IslandTheme.amber)
+                        Text("上次刷新失败（展示缓存）：\(error)")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                        Spacer()
+                        Button(action: { quota.refresh(force: true) }) {
+                            Text("重试")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(IslandTheme.blue)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(IslandTheme.amber.opacity(0.12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(IslandTheme.amber.opacity(0.28), lineWidth: 0.6)
+                            )
+                    )
+                }
+
+                if let error = quota.errorMessage, quota.groups.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color(red: 1.0, green: 0.74, blue: 0.24))
+                        Text(error)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.82))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                        Button(action: { quota.refresh(force: true) }) {
+                            Text("重新查询")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(Color.white.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(Color.white.opacity(0.035))
+                    )
+                } else if quota.groups.isEmpty {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .scaleEffect(0.7)
+                        Text("正在通过官方 agy usage --json 查询当前账号额度…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .fill(Color.white.opacity(0.035))
+                    )
+                } else if quota.groups.count <= 2 {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(quota.groups) { group in
+                            quotaGroupCard(group, now: ctx.date)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVGrid(
+                            columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                            spacing: 10
+                        ) {
+                            ForEach(quota.groups) { group in
+                                quotaGroupCard(group, now: ctx.date)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                // Bottom alert toggle & rules hint bar
+                HStack(spacing: 6) {
+                    Button(action: { quota.alertsEnabled.toggle() }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: quota.alertsEnabled ? "bell.badge.fill" : "bell.slash")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(quota.alertsEnabled ? IslandTheme.greenBright : .white.opacity(0.42))
+                            Text(quota.alertsEnabled ? "额度提醒已开" : "额度提醒已关")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(quota.alertsEnabled ? .white.opacity(0.84) : .white.opacity(0.45))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(quota.alertsEnabled ? IslandTheme.green.opacity(0.16) : Color.white.opacity(0.06))
+                                .overlay(
+                                    Capsule()
+                                        .stroke(quota.alertsEnabled ? IslandTheme.green.opacity(0.32) : Color.clear, lineWidth: 0.5)
+                                )
+                        )
                     }
                     .buttonStyle(.plain)
+                    .help("开启后：5h 与周额度降至 50% / 20% / 10% / 0%、重置前（5h≤1h / 周≤6h）及恢复满额时自动弹窗提醒")
+
+                    Text("50% · 20% · 10% · 耗尽，及重置前（5h≤1h / 周≤6h）与恢复满额自动提醒")
+                        .font(.system(size: 8.8))
+                        .foregroundStyle(.white.opacity(0.42))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.white.opacity(0.035))
-                )
-            } else if quota.groups.isEmpty {
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .scaleEffect(0.7)
-                    Text("正在通过官方 agy usage --json 查询当前账号额度…")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.55))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.white.opacity(0.035))
-                )
-            } else {
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(quota.groups.prefix(2)) { group in
-                        quotaGroupCard(group)
+                .padding(.horizontal, 2)
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    private func quotaGroupCard(_ group: AgyQuotaGroup, now: Date) -> some View {
+        let isGemini = group.isGeminiGroup
+        let brandLogo = BrandLogoLoader.logo(for: isGemini ? .gemini : .claude)
+        let cardAccent = isGemini
+            ? Color(red: 0.36, green: 0.72, blue: 1.0)
+            : Color(red: 0.85, green: 0.47, blue: 0.34)
+        let statusTone = quotaColor(percent: group.lowestRemainingPercent)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            // Card header
+            HStack(spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(cardAccent.opacity(0.16))
+                        .frame(width: 20, height: 20)
+                    if let brandLogo {
+                        Image(nsImage: brandLogo)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 13, height: 13)
+                    } else {
+                        Image(systemName: isGemini ? "sparkles" : "cpu")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(cardAccent)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
 
-            // Bottom compliance & multi-account sync hint bar
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.shield.fill")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(Color(red: 0.28, green: 0.88, blue: 0.60))
-
-                Text("官方 agy usage --json 只读查询 · 0 Token 消耗 · 切号后点右上角刷新即可同步")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.white.opacity(0.45))
+                Text(group.shortTitle)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.94))
                     .lineLimit(1)
 
                 Spacer()
-            }
-            .padding(.horizontal, 4)
-        }
-        .frame(maxHeight: .infinity)
-    }
 
-    private func quotaGroupCard(_ group: AgyQuotaGroup) -> some View {
-        let isGemini = group.name.localizedCaseInsensitiveContains("gemini")
-        let cardAccent = isGemini
-            ? Color(red: 0.36, green: 0.72, blue: 1.0)
-            : Color(red: 0.72, green: 0.56, blue: 1.0)
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: isGemini ? "sparkles" : "cpu")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(cardAccent)
-                Text(group.shortTitle)
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.94))
-                Spacer()
-                if let fh = group.fiveHourBucket {
-                    Text("5h \(fh.remainingPercent)%")
-                        .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(quotaColor(percent: fh.remainingPercent))
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(quotaColor(percent: fh.remainingPercent).opacity(0.16)))
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(statusTone)
+                        .frame(width: 5, height: 5)
+                    Text(group.statusLabel)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(statusTone)
                 }
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule()
+                        .fill(statusTone.opacity(0.14))
+                        .overlay(Capsule().stroke(statusTone.opacity(0.28), lineWidth: 0.5))
+                )
             }
 
-            VStack(spacing: 11) {
+            // Quota buckets (5h window + Weekly limit)
+            VStack(spacing: 8) {
                 ForEach(group.orderedBuckets) { bucket in
-                    let barColor = quotaColor(percent: bucket.remainingPercent)
-                    VStack(alignment: .leading, spacing: 4.5) {
-                        HStack {
-                            Text(bucket.windowTitle)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.86))
-                            Spacer()
-                            Text("\(bucket.remainingPercent)%")
-                                .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(barColor)
-                        }
-
-                        GeometryReader { proxy in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(Color.white.opacity(0.09))
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [barColor.opacity(0.72), barColor],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: max(bucket.remainingPercent > 0 ? 5 : 0, proxy.size.width * min(max(bucket.remainingFraction, 0), 1)))
-                                    .animation(.easeOut(duration: 0.35), value: bucket.remainingFraction)
-                            }
-                        }
-                        .frame(height: 6)
-
-                        HStack(spacing: 4) {
-                            Image(systemName: "clock")
-                                .font(.system(size: 8.5))
-                                .foregroundStyle(.white.opacity(0.36))
-                            Text(bucket.resetCountdownText)
-                                .font(.system(size: 9.5, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.48))
-                                .lineLimit(1)
-                        }
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 7.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.white.opacity(0.04))
-                    )
+                    quotaBucketRow(bucket, now: now)
                 }
             }
 
             Spacer(minLength: 0)
 
-            if !group.descriptionText.isEmpty {
-                let cleanedModels = group.descriptionText
-                    .replacingOccurrences(of: "Models within this group: ", with: "")
-                Text(cleanedModels)
-                    .font(.system(size: 9))
-                    .foregroundStyle(.white.opacity(0.38))
-                    .lineLimit(2)
+                // Compact model chips (scrollable horizontally with smooth right-edge fade mask)
+                if !group.modelNames.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(group.modelNames, id: \.self) { model in
+                                Text(model)
+                                    .font(.system(size: 8.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.68))
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule()
+                                            .fill(Color.black.opacity(0.45))
+                                            .overlay(Capsule().stroke(Color.white.opacity(0.11), lineWidth: 0.5))
+                                    )
+                            }
+                        }
+                        .padding(.trailing, 14)
+                    }
+                    .mask(
+                        HStack(spacing: 0) {
+                            Rectangle().fill(Color.black)
+                            LinearGradient(
+                                colors: [Color.black, Color.clear],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: 18)
+                        }
+                    )
+                    .help("包含模型：\(group.modelNames.joined(separator: "、"))")
+                }
+        }
+        .padding(10.5)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background {
+            ZStack {
+                LinearGradient(
+                    colors: [cardAccent.opacity(0.11), Color.white.opacity(0.025)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                if let brandLogo {
+                    Image(nsImage: brandLogo)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 152, height: 152)
+                        .opacity(isGemini ? 0.24 : 0.22)
+                        .offset(x: 42, y: 36)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(cardAccent.opacity(0.24), lineWidth: 0.7)
+            )
+        }
+    }
+
+    private func quotaBucketRow(_ bucket: AgyQuotaBucket, now: Date) -> some View {
+        let clamped = min(max(bucket.remainingFraction, 0), 1)
+        let barColor = quotaColor(percent: bucket.remainingPercent)
+        let exactClock = bucket.exactResetClockText(relativeTo: now)
+        let countdown = bucket.resetCountdownText(relativeTo: now)
+
+        return HStack(spacing: 9) {
+            // Mini circular gauge
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.09), lineWidth: 3)
+                Circle()
+                    .trim(from: 0, to: clamped)
+                    .stroke(
+                        AngularGradient(
+                            colors: [barColor.opacity(0.65), barColor],
+                            center: .center
+                        ),
+                        style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.4), value: clamped)
+
+                Image(systemName: bucket.iconName)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(barColor.opacity(0.92))
+            }
+            .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(bucket.windowTitle)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.88))
+
+                    Spacer()
+
+                    if bucket.usedPercent > 0 {
+                        Text("已用 \(bucket.usedPercent)%")
+                            .font(.system(size: 8.5, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.38))
+                    }
+
+                    Text("\(bucket.remainingPercent)%")
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(barColor)
+                        .contentTransition(.numericText())
+                }
+
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.09))
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [barColor.opacity(0.72), barColor],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(bucket.remainingPercent > 0 ? 5 : 0, proxy.size.width * clamped))
+                            .animation(.easeOut(duration: 0.35), value: clamped)
+                    }
+                }
+                .frame(height: 5)
+
+                HStack(spacing: 4) {
+                    if let exactClock {
+                        Text("\(exactClock) 重置")
+                            .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.58))
+                        Text("·")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.white.opacity(0.30))
+                        Text(countdown)
+                            .font(.system(size: 9, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.45))
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(barColor.opacity(0.72))
+                        Text(countdown)
+                            .font(.system(size: 9, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.48))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .lineLimit(1)
             }
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
         .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [cardAccent.opacity(0.10), Color.white.opacity(0.04)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(0.50))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(cardAccent.opacity(0.24), lineWidth: 0.7)
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
                 )
         )
     }
@@ -1350,6 +1810,8 @@ struct AntigravityHubView: View {
 // MARK: - Read-Only Transcript Timeline Row
 private struct TranscriptTimelineRow: View {
     let entry: AgyTranscriptEntry
+    let brand: AIBrand
+    let brandLogo: NSImage?
     let isCopied: Bool
     let onCopy: () -> Void
 
@@ -1381,18 +1843,22 @@ private struct TranscriptTimelineRow: View {
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(red: 0.30, green: 0.45, blue: 0.96).opacity(0.18))
+                    .fill(Color(red: 0.20, green: 0.32, blue: 0.72).opacity(0.32))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color(red: 0.42, green: 0.62, blue: 1.0).opacity(0.18), lineWidth: 0.5)
+                    )
             )
 
         case .tools:
             HStack(spacing: 5) {
                 Image(systemName: "wrench.and.screwdriver")
                     .font(.system(size: 8.5))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.48))
 
                 Text(entry.text)
                     .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(0.60))
+                    .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1400,25 +1866,37 @@ private struct TranscriptTimelineRow: View {
                 if !entry.timeLabel.isEmpty {
                     Text(entry.timeLabel)
                         .font(.system(size: 8.5, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.28))
+                        .foregroundStyle(.white.opacity(0.32))
                 }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 4.5)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(0.035))
+                    .fill(Color.black.opacity(0.44))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.white.opacity(0.06), lineWidth: 0.5)
+                    )
             )
 
         case .assistant, .thinking:
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.42, green: 0.84, blue: 1.0))
-                    Text("Antigravity 回复")
+                    if let brandLogo {
+                        Image(nsImage: brandLogo)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(brand.accentColor)
+                    }
+                    Text("\(brand.displayName) 回复")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.62))
                     Spacer()
                     Button(action: onCopy) {
                         HStack(spacing: 2) {
@@ -1462,10 +1940,10 @@ private struct TranscriptTimelineRow: View {
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.white.opacity(0.055))
+                    .fill(Color.black.opacity(0.52))
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(Color.white.opacity(0.07), lineWidth: 0.5)
+                            .stroke(Color.white.opacity(0.09), lineWidth: 0.5)
                     )
             )
             .onHover { isHovered = $0 }
@@ -1473,7 +1951,57 @@ private struct TranscriptTimelineRow: View {
     }
 }
 
-// MARK: - Lightweight Native Markdown + Fenced Code Block Renderer
+// MARK: - Lightweight Native Markdown + Fenced Code Block Renderer (Cached for 120fps scrolling)
+private final class MarkdownSegmentCacheBox: NSObject {
+    let segments: [MarkdownRichContentView.Segment]
+    init(_ segments: [MarkdownRichContentView.Segment]) {
+        self.segments = segments
+    }
+}
+
+@MainActor
+private enum MarkdownParseCache {
+    private static let segmentCache: NSCache<NSString, MarkdownSegmentCacheBox> = {
+        let c = NSCache<NSString, MarkdownSegmentCacheBox>()
+        c.countLimit = 64
+        return c
+    }()
+
+    private static let attrCache: NSCache<NSString, NSAttributedString> = {
+        let c = NSCache<NSString, NSAttributedString>()
+        c.countLimit = 128
+        return c
+    }()
+
+    static func segments(for text: String) -> [MarkdownRichContentView.Segment] {
+        let key = text as NSString
+        if let hit = segmentCache.object(forKey: key) {
+            return hit.segments
+        }
+        let parsed = MarkdownRichContentView.parseSegments(text)
+        segmentCache.setObject(MarkdownSegmentCacheBox(parsed), forKey: key)
+        return parsed
+    }
+
+    static func attributedProse(for raw: String) -> AttributedString? {
+        let key = raw as NSString
+        if let cached = attrCache.object(forKey: key) {
+            return AttributedString(cached)
+        }
+        let normalized = raw
+            .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\n#{1,6}\s+"#, with: "\n", options: .regularExpression)
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        if let attr = try? AttributedString(markdown: normalized, options: options) {
+            if let nsAttr = try? NSAttributedString(attr, including: \.foundation) {
+                attrCache.setObject(nsAttr, forKey: key)
+            }
+            return attr
+        }
+        return nil
+    }
+}
+
 private struct MarkdownRichContentView: View {
     enum Segment: Identifiable {
         case prose(id: Int, content: String)
@@ -1490,7 +2018,7 @@ private struct MarkdownRichContentView: View {
     let fontSize: CGFloat
 
     private var segments: [Segment] {
-        Self.parseSegments(text)
+        MarkdownParseCache.segments(for: text)
     }
 
     var body: some View {
@@ -1507,11 +2035,7 @@ private struct MarkdownRichContentView: View {
     }
 
     private func proseText(_ raw: String) -> some View {
-        let normalized = raw
-            .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\n#{1,6}\s+"#, with: "\n", options: .regularExpression)
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        if let attr = try? AttributedString(markdown: normalized, options: options) {
+        if let attr = MarkdownParseCache.attributedProse(for: raw) {
             return Text(attr)
                 .font(.system(size: fontSize))
                 .lineSpacing(2.2)
@@ -1519,7 +2043,7 @@ private struct MarkdownRichContentView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        return Text(normalized)
+        return Text(raw)
             .font(.system(size: fontSize))
             .lineSpacing(2.2)
             .foregroundStyle(.white.opacity(0.88))
@@ -1527,7 +2051,7 @@ private struct MarkdownRichContentView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private static func parseSegments(_ input: String) -> [Segment] {
+    static func parseSegments(_ input: String) -> [Segment] {
         var result: [Segment] = []
         let lines = input.components(separatedBy: "\n")
         var inCode = false

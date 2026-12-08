@@ -383,11 +383,25 @@ struct GoogleNotchLiveActivityView: View {
             }()
 
             HStack(spacing: 0) {
-                // Left ear: 4-color Gemini sparkle logo (if AGY active) OR glowing timer icon
+                // Left ear: Official AI Brand Logo (Gemini / Claude matching active model) OR glowing timer icon
                 HStack {
                     if agyActive {
+                        let activeModel = agyMonitor.activeTranscript?.latestModel.isEmpty == false
+                            ? agyMonitor.activeTranscript?.latestModel
+                            : agyMonitor.primarySession?.model
+                        let activeBrand = AIBrand.resolve(modelName: activeModel)
+                        let pulse = 1.0 + 0.055 * sin(phase.truncatingRemainder(dividingBy: 3600.0) * 2.8)
                         ZStack(alignment: .bottomTrailing) {
-                            GeminiSparkleLogoView(phase: phase, size: 15.5, animated: true)
+                            if let brandLogo = BrandLogoLoader.logo(for: activeBrand) {
+                                Image(nsImage: brandLogo)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: 15.5, height: 15.5)
+                                    .scaleEffect(pulse)
+                            } else {
+                                GeminiSparkleLogoView(phase: phase, size: 15.5, animated: true)
+                            }
 
                             if agyMonitor.activeSessionCount > 1 {
                                 Text("\(agyMonitor.activeSessionCount)")

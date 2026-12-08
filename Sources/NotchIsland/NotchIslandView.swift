@@ -99,6 +99,10 @@ struct NotchIslandView: View {
     let onShelfDragOutStateChanged: (Bool) -> Void
     let onToastTap: () -> Void
     let onToastDismiss: () -> Void
+    let onDownloadOpenFile: () -> Void
+    let onDownloadRevealFile: () -> Void
+    let onDownloadOpenShelf: () -> Void
+    let onDownloadDismiss: () -> Void
     let onSendToShelf: ([URL]) -> Void
     let onAskAgyFromClipboard: (String) -> Void
 
@@ -174,8 +178,13 @@ struct NotchIslandView: View {
     }
 
     private var shellBorderColor: Color {
-        if state.mode == .toast, let alert = state.activeAlert {
-            return IslandTheme.color(for: alert.kind).opacity(0.48)
+        if state.mode == .toast {
+            if state.activeDownload != nil {
+                return IslandTheme.blue.opacity(0.48)
+            }
+            if let alert = state.activeAlert {
+                return IslandTheme.color(for: alert.kind).opacity(0.48)
+            }
         }
         if state.mode == .systemHUD, let hud = state.activeSystemHUD {
             return systemHUDAccentColor(hud.kind).opacity(0.32)
@@ -187,16 +196,43 @@ struct NotchIslandView: View {
     }
 
     private var shellGlowColor: Color {
-        if state.mode == .toast, let alert = state.activeAlert {
-            return IslandTheme.color(for: alert.kind).opacity(0.34)
+        if state.mode == .toast {
+            if state.activeDownload != nil {
+                return IslandTheme.blue.opacity(0.28)
+            }
+            if let alert = state.activeAlert {
+                return IslandTheme.color(for: alert.kind).opacity(0.30)
+            }
         }
         if state.mode == .systemHUD, let hud = state.activeSystemHUD {
-            return systemHUDAccentColor(hud.kind).opacity(0.22)
+            return systemHUDAccentColor(hud.kind).opacity(0.20)
         }
         if state.mode == .liveActivity {
-            return isNeedsApproval ? IslandTheme.amber.opacity(0.35) : Color.black.opacity(0.36)
+            return isNeedsApproval ? IslandTheme.amber.opacity(0.32) : Color.clear
         }
-        return Color.black.opacity(state.mode == .collapsed ? 0.0 : 0.62)
+        return Color.clear
+    }
+
+    private var shellShadowRadius: CGFloat {
+        switch state.mode {
+        case .collapsed, .expanded:
+            return 0
+        case .liveActivity:
+            return isNeedsApproval ? 10 : 0
+        case .toast, .systemHUD:
+            return 10
+        }
+    }
+
+    private var shellShadowYOffset: CGFloat {
+        switch state.mode {
+        case .collapsed, .expanded:
+            return 0
+        case .liveActivity:
+            return isNeedsApproval ? 2 : 0
+        case .toast, .systemHUD:
+            return 4
+        }
     }
 
     var body: some View {
@@ -204,13 +240,7 @@ struct NotchIslandView: View {
             Color.clear
 
             currentShape
-                .fill(
-                    LinearGradient(
-                        colors: [Color.black, Color.black, Color(red: 0.04, green: 0.045, blue: 0.068)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .fill(Color.black)
                 .frame(width: currentWidth, height: currentHeight)
                 .overlay(alignment: .top) {
                     if state.isShellVisible {
@@ -240,6 +270,25 @@ struct NotchIslandView: View {
                                 anchor: .top
                             )
                             .opacity(state.mode == .systemHUD ? 1.0 : 0.0)
+                        } else if state.mode != .expanded, let download = state.activeDownload {
+                            DownloadToastBannerView(
+                                download: download,
+                                notchWidth: geo.notchWidth,
+                                notchHeight: geo.notchHeight,
+                                onDragStarted: { onShelfDragOutStateChanged(true) },
+                                onDragEnded: { onShelfDragOutStateChanged(false) },
+                                onOpenFile: onDownloadOpenFile,
+                                onRevealFile: onDownloadRevealFile,
+                                onOpenShelf: onDownloadOpenShelf,
+                                onDismiss: onDownloadDismiss
+                            )
+                            .frame(width: geo.toastWidth, height: geo.toastHeight, alignment: .top)
+                            .scaleEffect(
+                                x: state.mode == .toast ? 1.0 : max(geo.notchWidth / geo.toastWidth, 0.48),
+                                y: state.mode == .toast ? 1.0 : max(geo.notchHeight / geo.toastHeight, 0.34),
+                                anchor: .top
+                            )
+                            .opacity(state.mode == .toast ? 1.0 : 0.0)
                         } else if state.mode != .expanded, let alert = state.activeAlert {
                             AlertToastBannerView(
                                 alert: alert,
@@ -285,9 +334,9 @@ struct NotchIslandView: View {
                 }
                 .shadow(
                     color: shellGlowColor,
-                    radius: state.mode == .collapsed ? 0 : (state.mode == .liveActivity ? (isNeedsApproval ? 12 : 8) : 18),
+                    radius: shellShadowRadius,
                     x: 0,
-                    y: state.mode == .collapsed ? 0 : (state.mode == .liveActivity ? 3 : 10)
+                    y: shellShadowYOffset
                 )
                 .opacity(state.isShellVisible ? 1.0 : 0.0)
                 .allowsHitTesting(state.mode == .expanded || state.mode == .toast)
@@ -324,8 +373,19 @@ struct NotchIslandView: View {
             // Inline self-update progress / error bar
             UpdateStatusInlineBanner(updater: services.updater)
 
-            // Inline alert banner when an alert arrives while already expanded
-            if let alert = state.activeAlert {
+            // Inline download or alert banner when an event arrives while already expanded
+            if let download = state.activeDownload {
+                InlineDownloadStrip(
+                    download: download,
+                    onDragStarted: { onShelfDragOutStateChanged(true) },
+                    onDragEnded: { onShelfDragOutStateChanged(false) },
+                    onOpenFile: onDownloadOpenFile,
+                    onOpenShelf: onDownloadOpenShelf,
+                    onDismiss: onDownloadDismiss
+                )
+                .padding(.bottom, 7)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let alert = state.activeAlert {
                 InlineAlertStrip(
                     alert: alert,
                     onTap: onToastTap,
@@ -371,6 +431,7 @@ struct NotchIslandView: View {
                 case .shelf:
                     FileShelfView(
                         store: services.fileShelf,
+                        downloadsMonitor: services.downloadsMonitor,
                         isExternalDragTargeted: state.isExternalFileDragTargeted,
                         onDragOutStateChanged: onShelfDragOutStateChanged
                     )
@@ -601,28 +662,51 @@ private struct TopEarHeaderView: View {
                 }
 
                 Button(action: { selectionMonitor.toggleWithPrivacyConsent() }) {
+                    let needsReauth = selectionMonitor.needsReauthorization && !selectionMonitor.isEnabled
+                    let dotColor: Color = selectionMonitor.isEnabled
+                        ? IslandTheme.blue
+                        : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.28))
                     HStack(spacing: 3.5) {
                         Circle()
-                            .fill(selectionMonitor.isEnabled ? IslandTheme.blue : Color.white.opacity(0.28))
+                            .fill(dotColor)
                             .frame(width: 5, height: 5)
-                            .shadow(color: selectionMonitor.isEnabled ? IslandTheme.blue.opacity(0.85) : .clear, radius: 2.5)
-                        Text("划词")
+                            .shadow(color: (selectionMonitor.isEnabled || needsReauth) ? dotColor.opacity(0.85) : .clear, radius: 2.5)
+                        Text(needsReauth ? "划词!" : "划词")
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(selectionMonitor.isEnabled ? .white.opacity(0.92) : .white.opacity(0.58))
+                            .foregroundStyle(
+                                selectionMonitor.isEnabled
+                                    ? .white.opacity(0.92)
+                                    : (needsReauth ? IslandTheme.amber : .white.opacity(0.58))
+                            )
                     }
-                    .padding(.horizontal, 6.5)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(
                         Capsule()
-                            .fill(selectionMonitor.isEnabled ? IslandTheme.blue.opacity(0.22) : Color.white.opacity(0.06))
+                            .fill(
+                                selectionMonitor.isEnabled
+                                    ? IslandTheme.blue.opacity(0.22)
+                                    : (needsReauth ? IslandTheme.amber.opacity(0.16) : Color.white.opacity(0.06))
+                            )
                             .overlay(
                                 Capsule()
-                                    .stroke(selectionMonitor.isEnabled ? IslandTheme.blue.opacity(0.45) : Color.clear, lineWidth: 0.6)
+                                    .stroke(
+                                        selectionMonitor.isEnabled
+                                            ? IslandTheme.blue.opacity(0.45)
+                                            : (needsReauth ? IslandTheme.amber.opacity(0.45) : Color.clear),
+                                        lineWidth: 0.6
+                                    )
                             )
                     )
                 }
                 .buttonStyle(.plain)
-                .help(selectionMonitor.isEnabled ? "划词助手已开启（点击关闭）" : "点击开启划词助手（复制 / 翻译 / 问 Gemini / 存便签）")
+                .help(
+                    selectionMonitor.isEnabled
+                        ? "划词助手已开启（点击关闭）"
+                        : (selectionMonitor.needsReauthorization
+                            ? "辅助功能权限需重新勾选，点击一键恢复（升级稳定签名后后续更新免重复授权）"
+                            : "点击开启划词助手（复制 / 翻译 / 问 Gemini / 存便签）")
+                )
 
                 Button(action: { agyMonitor.soundEnabled.toggle() }) {
                     Image(systemName: agyMonitor.soundEnabled ? "bell.fill" : "bell.slash")

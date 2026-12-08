@@ -1,0 +1,58 @@
+import AppKit
+import SwiftUI
+
+enum AIBrand: String, CaseIterable {
+    case gemini = "logo-gemini.png"
+    case claude = "logo-claude.png"
+
+    var displayName: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .claude: return "Claude"
+        }
+    }
+
+    var accentColor: Color {
+        switch self {
+        case .gemini: return Color(red: 0.36, green: 0.72, blue: 1.0)
+        case .claude: return Color(red: 0.85, green: 0.47, blue: 0.34)
+        }
+    }
+
+    static func resolve(modelName: String?) -> AIBrand {
+        guard let raw = modelName?.lowercased(), !raw.isEmpty else {
+            return .gemini
+        }
+        if raw.contains("claude") || raw.contains("opus") || raw.contains("sonnet") || raw.contains("haiku") || raw.contains("anthropic") {
+            return .claude
+        }
+        return .gemini
+    }
+}
+
+/// Zero-overhead cached loader for bundled official AI brand PNG logos (`Assets/logo-*.png`).
+/// Pre-caches decoded `NSImage` instances in memory so 120Hz scrolling and redraws never hit disk.
+@MainActor
+enum BrandLogoLoader {
+    private static var cache: [AIBrand: NSImage] = [:]
+
+    static func logo(for brand: AIBrand) -> NSImage? {
+        if let cached = cache[brand] {
+            return cached
+        }
+        let fm = FileManager.default
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent(brand.rawValue),
+            URL(fileURLWithPath: fm.currentDirectoryPath)
+                .appendingPathComponent("Assets")
+                .appendingPathComponent(brand.rawValue)
+        ]
+        for url in candidates.compactMap({ $0 }) {
+            if fm.fileExists(atPath: url.path), let img = NSImage(contentsOf: url) {
+                cache[brand] = img
+                return img
+            }
+        }
+        return nil
+    }
+}

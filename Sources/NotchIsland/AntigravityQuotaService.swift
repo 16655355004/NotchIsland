@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-struct AgyQuotaBucket: Identifiable, Equatable {
+struct AgyQuotaBucket: Identifiable, Equatable, Codable {
     let id: String
     let name: String
     let window: String // "5h" or "weekly"
@@ -13,11 +13,23 @@ struct AgyQuotaBucket: Identifiable, Equatable {
         Int((min(max(remainingFraction, 0), 1) * 100.0).rounded())
     }
 
+    var usedPercent: Int {
+        max(0, 100 - remainingPercent)
+    }
+
+    var isFiveHourWindow: Bool {
+        window.lowercased() == "5h"
+    }
+
+    var isWeeklyWindow: Bool {
+        window.lowercased() == "weekly"
+    }
+
     var windowTitle: String {
         switch window.lowercased() {
-        case "5h": return "5 小时额度"
-        case "weekly": return "每周额度"
-        default: return name
+        case "5h": return "5 小时窗口"
+        case "weekly": return "每周总额度"
+        default: return name.isEmpty ? window : name
         }
     }
 
@@ -29,11 +41,43 @@ struct AgyQuotaBucket: Identifiable, Equatable {
         }
     }
 
-    var resetCountdownText: String {
-        guard let resetDate, resetDate.timeIntervalSince1970 > 86_400 else {
-            return remainingPercent >= 100 ? "当前满额" : "暂无重置时间"
+    var alertWindowName: String {
+        switch window.lowercased() {
+        case "5h": return "5 小时额度"
+        case "weekly": return "每周额度"
+        default: return windowTitle
         }
-        let delta = Int(resetDate.timeIntervalSinceNow)
+    }
+
+    var iconName: String {
+        switch window.lowercased() {
+        case "5h": return "clock.fill"
+        case "weekly": return "calendar"
+        default: return "gauge.medium"
+        }
+    }
+
+    var hasValidResetDate: Bool {
+        guard let resetDate else { return false }
+        return resetDate.timeIntervalSince1970 > 86_400
+    }
+
+    /// Quantized to 10-minute blocks so minor server timestamp jitter never triggers duplicate alerts.
+    var resetCycleKey: String {
+        guard let resetDate, hasValidResetDate else { return "none" }
+        let block = Int((resetDate.timeIntervalSince1970 / 600.0).rounded())
+        return "\(block)"
+    }
+
+    var resetCountdownText: String {
+        resetCountdownText(relativeTo: Date())
+    }
+
+    func resetCountdownText(relativeTo now: Date) -> String {
+        guard let resetDate, hasValidResetDate else {
+            return remainingPercent >= 100 ? "当前满额 · 未开始重置倒计时" : "暂无重置时间"
+        }
+        let delta = Int(resetDate.timeIntervalSince(now))
         if delta <= 0 {
             return "即将刷新"
         }
@@ -41,16 +85,30 @@ struct AgyQuotaBucket: Identifiable, Equatable {
         let hours = (delta % 86_400) / 3_600
         let mins = (delta % 3_600) / 60
         if days > 0 {
-            return hours > 0 ? "\(days)天\(hours)小时后刷新" : "\(days)天后刷新"
+            return hours > 0 ? "\(days)天\(hours)小时后" : "\(days)天后"
         }
         if hours > 0 {
-            return mins > 0 ? "\(hours)小时\(mins)分后刷新" : "\(hours)小时后刷新"
+            return mins > 0 ? "\(hours)小时\(mins)分后" : "\(hours)小时后"
         }
-        return "\(max(1, mins))分钟后刷新"
+        return "\(max(1, mins))分钟后"
+    }
+
+    func exactResetClockText(relativeTo now: Date) -> String? {
+        guard let resetDate, hasValidResetDate else { return nil }
+        let cal = Calendar.current
+        let timeStr = QuotaDateFormatterCache.shared.formatHourMinute(resetDate)
+        if cal.isDate(resetDate, inSameDayAs: now) {
+            return "今天 \(timeStr)"
+        }
+        if let tomorrow = cal.date(byAdding: .day, value: 1, to: now),
+           cal.isDate(resetDate, inSameDayAs: tomorrow) {
+            return "明天 \(timeStr)"
+        }
+        return QuotaDateFormatterCache.shared.formatMonthDayTime(resetDate)
     }
 }
 
-struct AgyQuotaGroup: Identifiable, Equatable {
+struct AgyQuotaGroup: Identifiable, Equatable, Codable {
     let id: String
     let name: String
     let descriptionText: String
@@ -58,9 +116,20 @@ struct AgyQuotaGroup: Identifiable, Equatable {
 
     var shortTitle: String {
         let lower = name.lowercased()
-        if lower.contains("gemini") { return "Gemini 模型" }
+        if lower.contains("gemini") { return "Gemini 系列" }
         if lower.contains("claude") || lower.contains("gpt") { return "Claude & GPT" }
         return name
+    }
+
+    var alertBrandTitle: String {
+        let lower = name.lowercased()
+        if lower.contains("gemini") { return "Gemini" }
+        if lower.contains("claude") || lower.contains("gpt") { return "Claude/GPT" }
+        return name
+    }
+
+    var isGeminiGroup: Bool {
+        name.localizedCaseInsensitiveContains("gemini")
     }
 
     var fiveHourBucket: AgyQuotaBucket? {
@@ -80,30 +149,111 @@ struct AgyQuotaGroup: Identifiable, Equatable {
         }
         return list
     }
+
+    var lowestRemainingPercent: Int {
+        buckets.map(\.remainingPercent).min() ?? 100
+    }
+
+    var statusLabel: String {
+        let pct = lowestRemainingPercent
+        if pct >= 100 { return "满额" }
+        if pct >= 50 { return "充裕" }
+        if pct >= 20 { return "注意" }
+        return "偏低"
+    }
+
+    var modelNames: [String] {
+        guard !descriptionText.isEmpty else { return [] }
+        let cleaned: String
+        if let colonRange = descriptionText.range(of: ":") {
+            cleaned = String(descriptionText[colonRange.upperBound...])
+        } else {
+            cleaned = descriptionText
+        }
+        return cleaned
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+}
+
+private struct CachedQuotaSnapshot: Codable {
+    let description: String
+    let groups: [AgyQuotaGroup]
+    let updatedAt: Date
+}
+
+private struct QuotaBucketTracker: Codable {
+    var cycleKey: String
+    var lastResetTimestamp: TimeInterval?
+    var lastPercent: Int
+    var lowestPercentInCycle: Int
+    var alertedThresholds: [Int]
+    var alertedResetSoon: Bool
+    var alertedRestoredForCycle: String?
 }
 
 /// Strictly compliant read-only quota monitor using the official `agy usage --json` CLI subcommand.
 /// - Zero token consumption (`total_tokens: 0`).
 /// - Never reads credentials, tokens, or undocumented local ports.
-/// - On-demand refresh with caching (never polls in the background while collapsed).
+/// - Persists last known snapshot locally for instant rendering.
+/// - Evaluates per-cycle threshold alerts (50% / 20% / 10% / 0%), upcoming reset reminders
+///   (5h <= 1h, weekly <= 6h when remaining <= 50%), and post-reset full recovery alerts.
 @MainActor
 final class AntigravityQuotaService: ObservableObject {
+    /// Descending milestone thresholds monitored for both 5h and weekly windows
+    static let milestoneThresholds: [Int] = [50, 20, 10, 0]
+    static let fiveHourResetLeadSeconds: TimeInterval = 3600       // 1 hour before 5h reset
+    static let weeklyResetLeadSeconds: TimeInterval = 6 * 3600     // 6 hours before weekly reset
+    static let resetReminderMaxRemainingPercent: Int = 50          // only notify reset when <= 50% left
+
     @Published private(set) var groups: [AgyQuotaGroup] = []
     @Published private(set) var summaryDescription: String = ""
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var lastUpdatedAt: Date?
     @Published private(set) var errorMessage: String?
+    @Published var pendingOpenQuotaTab: Bool = false
+    @Published var alertsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(alertsEnabled, forKey: alertsEnabledKey)
+            if alertsEnabled {
+                startMonitoring()
+            } else {
+                stopBackgroundMonitoring()
+            }
+        }
+    }
 
-    private let cacheTTL: TimeInterval = 180 // 3 minutes cache to avoid unnecessary calls
-    private let minManualInterval: TimeInterval = 2.5
+    var onQuotaAlert: ((AgyAlertEvent) -> Void)?
+
+    private let cacheKey = "com.dwh.NotchIsland.cachedAgyQuotaSnapshot"
+    private let trackerKey = "com.dwh.NotchIsland.quotaAlertTrackers"
+    private let alertsEnabledKey = "com.dwh.NotchIsland.quotaAlertsEnabled"
+
+    private let cacheTTL: TimeInterval = 180 // 3 minutes cache for UI opens
+    private let backgroundPollInterval: TimeInterval = 10 * 60 // 10-minute lightweight patrol
+    private let postTaskCooldown: TimeInterval = 45
+    private let minManualInterval: TimeInterval = 2.0
+
     private var isDirty: Bool = true
     private var lastFetchAttemptAt: Date = .distantPast
+    private var bucketTrackers: [String: QuotaBucketTracker] = [:]
 
-    private let agyBinaryCandidates = [
-        "\(NSHomeDirectory())/.local/bin/agy",
-        "/opt/homebrew/bin/agy",
-        "/usr/local/bin/agy"
-    ]
+    private var initialRefreshWorkItem: DispatchWorkItem?
+    private var postTaskRefreshWorkItem: DispatchWorkItem?
+    private var precisionResetWorkItem: DispatchWorkItem?
+    private var staggeredAlertWorkItems: [DispatchWorkItem] = []
+    private var backgroundPollTimer: Timer?
+
+    init() {
+        if UserDefaults.standard.object(forKey: alertsEnabledKey) == nil {
+            self.alertsEnabled = true
+        } else {
+            self.alertsEnabled = UserDefaults.standard.bool(forKey: alertsEnabledKey)
+        }
+        loadCachedSnapshot()
+        loadTrackers()
+    }
 
     var agyBinaryPath: String? {
         AgyEnvironmentManager.locateAgyCli()
@@ -113,31 +263,79 @@ final class AntigravityQuotaService: ObservableObject {
         agyBinaryPath != nil
     }
 
-    /// Primary headline remaining percentage (Gemini 5h limit if present, else lowest bucket)
+    /// Primary headline remaining percentage (lowest Gemini bucket so low weekly or 5h limit is never hidden)
     var headlineRemainingPercent: Int? {
-        if let gemini = groups.first(where: { $0.name.localizedCaseInsensitiveContains("gemini") }),
-           let fh = gemini.fiveHourBucket {
-            return fh.remainingPercent
+        if let gemini = groups.first(where: { $0.isGeminiGroup }) {
+            return gemini.lowestRemainingPercent
         }
         return groups.flatMap(\.buckets).map(\.remainingPercent).min()
     }
 
     var relativeUpdatedText: String {
+        relativeUpdatedText(relativeTo: Date())
+    }
+
+    func relativeUpdatedText(relativeTo now: Date) -> String {
         guard let lastUpdatedAt else { return "未查询" }
-        let elapsed = max(0, Int(Date().timeIntervalSince(lastUpdatedAt)))
+        let elapsed = max(0, Int(now.timeIntervalSince(lastUpdatedAt)))
         if elapsed < 10 { return "刚刚更新" }
         if elapsed < 60 { return "\(elapsed)秒前更新" }
         if elapsed < 3600 { return "\(elapsed / 60)分钟前更新" }
         return "\(elapsed / 3600)小时前更新"
     }
 
+    func startMonitoring() {
+        guard alertsEnabled else { return }
+        stopBackgroundMonitoring()
+
+        // Gentle initial sync shortly after app launch
+        let initWork = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.alertsEnabled, self.isCliAvailable else { return }
+                self.refresh(force: false)
+            }
+        }
+        initialRefreshWorkItem = initWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: initWork)
+
+        // Low-frequency 10-minute patrol so thresholds & reset reminders fire even if island stays collapsed
+        let timer = Timer.scheduledTimer(withTimeInterval: backgroundPollInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.alertsEnabled, self.isCliAvailable else { return }
+                self.refresh(force: false)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        backgroundPollTimer = timer
+
+        scheduleNextPrecisionResetCheck()
+    }
+
     func markStale() {
         isDirty = true
     }
 
+    /// Called right after an Antigravity turn finishes so threshold crossings are caught within seconds.
+    func schedulePostTaskRefresh() {
+        isDirty = true
+        guard alertsEnabled, isCliAvailable else { return }
+
+        postTaskRefreshWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.alertsEnabled, !self.isLoading else { return }
+                if Date().timeIntervalSince(self.lastFetchAttemptAt) >= self.postTaskCooldown {
+                    self.refresh(force: false)
+                }
+            }
+        }
+        postTaskRefreshWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
     func refreshIfStale() {
         guard !isLoading else { return }
-        if isDirty || lastUpdatedAt == nil {
+        if isDirty || lastUpdatedAt == nil || groups.isEmpty {
             refresh(force: false)
             return
         }
@@ -149,7 +347,7 @@ final class AntigravityQuotaService: ObservableObject {
     func refresh(force: Bool = true) {
         guard !isLoading else { return }
         let now = Date()
-        if !force, now.timeIntervalSince(lastFetchAttemptAt) < 10 {
+        if !force, now.timeIntervalSince(lastFetchAttemptAt) < 8 {
             return
         }
         if force, now.timeIntervalSince(lastFetchAttemptAt) < minManualInterval {
@@ -162,7 +360,9 @@ final class AntigravityQuotaService: ObservableObject {
         }
 
         isLoading = true
-        errorMessage = nil
+        if force {
+            errorMessage = nil
+        }
         lastFetchAttemptAt = now
 
         Task.detached(priority: .utility) { [weak self] in
@@ -173,11 +373,19 @@ final class AntigravityQuotaService: ObservableObject {
 
                 switch outcome {
                 case .success(let payload):
+                    let updatedAt = Date()
                     self.groups = payload.groups
                     self.summaryDescription = payload.description
-                    self.lastUpdatedAt = Date()
+                    self.lastUpdatedAt = updatedAt
                     self.isDirty = false
                     self.errorMessage = nil
+                    self.saveCachedSnapshot(CachedQuotaSnapshot(
+                        description: payload.description,
+                        groups: payload.groups,
+                        updatedAt: updatedAt
+                    ))
+                    self.evaluateQuotaAlerts(groups: payload.groups, now: updatedAt)
+                    self.scheduleNextPrecisionResetCheck()
                 case .failure(let msg):
                     self.errorMessage = msg
                 }
@@ -187,6 +395,363 @@ final class AntigravityQuotaService: ObservableObject {
 
     func stop() {
         isLoading = false
+        stopBackgroundMonitoring()
+    }
+
+    private func stopBackgroundMonitoring() {
+        initialRefreshWorkItem?.cancel()
+        initialRefreshWorkItem = nil
+        postTaskRefreshWorkItem?.cancel()
+        postTaskRefreshWorkItem = nil
+        precisionResetWorkItem?.cancel()
+        precisionResetWorkItem = nil
+        for item in staggeredAlertWorkItems {
+            item.cancel()
+        }
+        staggeredAlertWorkItems.removeAll()
+        backgroundPollTimer?.invalidate()
+        backgroundPollTimer = nil
+    }
+
+    // MARK: - Threshold & Reset Alert Evaluation
+    private func evaluateQuotaAlerts(groups: [AgyQuotaGroup], now: Date) {
+        var emittedAlerts: [AgyAlertEvent] = []
+        var trackersDirty = false
+
+        for group in groups {
+            for bucket in group.orderedBuckets {
+                let pct = bucket.remainingPercent
+                let cycleKey = bucket.resetCycleKey
+                let resetTs = bucket.hasValidResetDate ? bucket.resetDate?.timeIntervalSince1970 : nil
+
+                // First-time baseline for this bucket: record state without spamming historical thresholds,
+                // except upcoming reset reminder if already within lead window and depleted.
+                guard var tracker = bucketTrackers[bucket.id] else {
+                    let preSeededThresholds = Self.milestoneThresholds.filter { pct <= $0 }
+                    var initTracker = QuotaBucketTracker(
+                        cycleKey: cycleKey,
+                        lastResetTimestamp: resetTs,
+                        lastPercent: pct,
+                        lowestPercentInCycle: pct,
+                        alertedThresholds: preSeededThresholds,
+                        alertedResetSoon: false,
+                        alertedRestoredForCycle: nil
+                    )
+
+                    if alertsEnabled,
+                       let resetAlert = makeUpcomingResetAlertIfNeeded(
+                           group: group,
+                           bucket: bucket,
+                           tracker: &initTracker,
+                           now: now
+                       ) {
+                        emittedAlerts.append(resetAlert)
+                    }
+
+                    bucketTrackers[bucket.id] = initTracker
+                    trackersDirty = true
+                    continue
+                }
+
+                // Detect a genuine reset / new quota cycle (reset timestamp moved forward > 10m,
+                // or remaining quota jumped back up >= 25% into full/near-full state).
+                let resetMovedForward: Bool = {
+                    guard let newTs = resetTs, let oldTs = tracker.lastResetTimestamp else {
+                        return false
+                    }
+                    return newTs > oldTs + 600
+                }()
+                let quotaReboundedToFull = (pct >= 95 && tracker.lowestPercentInCycle <= Self.resetReminderMaxRemainingPercent && pct >= tracker.lastPercent + 20)
+                let isNewCycle = resetMovedForward || quotaReboundedToFull || (cycleKey != "none" && tracker.cycleKey == "none" && pct < 100)
+
+                if isNewCycle {
+                    let wasMeaningfullyDepleted = tracker.lowestPercentInCycle <= Self.resetReminderMaxRemainingPercent
+                    let restoreCycleTag = "\(cycleKey)-\(Int(now.timeIntervalSince1970 / 1800))"
+                    if alertsEnabled && wasMeaningfullyDepleted && pct >= 95 && tracker.alertedRestoredForCycle != restoreCycleTag {
+                        emittedAlerts.append(AgyAlertEvent(
+                            id: UUID().uuidString,
+                            conversationId: "quota-restored-\(bucket.id)",
+                            kind: .success,
+                            title: "\(group.alertBrandTitle) \(bucket.alertWindowName)已恢复满额",
+                            subtitle: "当前剩余 \(pct)% · 已进入全新额度周期",
+                            workspace: "ModelQuota",
+                            timestamp: now.timeIntervalSince1970
+                        ))
+                        tracker.alertedRestoredForCycle = restoreCycleTag
+                    }
+
+                    tracker.cycleKey = cycleKey
+                    tracker.lastResetTimestamp = resetTs
+                    tracker.lowestPercentInCycle = pct
+                    tracker.alertedThresholds = Self.milestoneThresholds.filter { pct <= $0 }
+                    tracker.alertedResetSoon = false
+                    tracker.lastPercent = pct
+                    bucketTrackers[bucket.id] = tracker
+                    trackersDirty = true
+                    continue
+                }
+
+                // Same cycle: track lowest point & evaluate downward milestone crossings
+                tracker.lowestPercentInCycle = min(tracker.lowestPercentInCycle, pct)
+                if resetTs != nil {
+                    tracker.lastResetTimestamp = resetTs
+                    tracker.cycleKey = cycleKey
+                }
+
+                let unalertedCrossed = Self.milestoneThresholds.filter { threshold in
+                    pct <= threshold && !tracker.alertedThresholds.contains(threshold)
+                }
+
+                if let mostSevereThreshold = unalertedCrossed.min() {
+                    // Mark all crossed thresholds so we only emit the single most urgent one
+                    for t in unalertedCrossed {
+                        tracker.alertedThresholds.append(t)
+                    }
+
+                    if alertsEnabled && pct < tracker.lastPercent {
+                        emittedAlerts.append(makeThresholdAlert(
+                            group: group,
+                            bucket: bucket,
+                            threshold: mostSevereThreshold,
+                            currentPercent: pct,
+                            now: now
+                        ))
+                    }
+                    trackersDirty = true
+                }
+
+                // Evaluate upcoming reset countdown reminder (5h <= 1h, weekly <= 6h, when remaining <= 50%)
+                if alertsEnabled,
+                   let resetAlert = makeUpcomingResetAlertIfNeeded(
+                       group: group,
+                       bucket: bucket,
+                       tracker: &tracker,
+                       now: now
+                   ) {
+                    emittedAlerts.append(resetAlert)
+                    trackersDirty = true
+                }
+
+                if tracker.lastPercent != pct {
+                    tracker.lastPercent = pct
+                    trackersDirty = true
+                }
+
+                bucketTrackers[bucket.id] = tracker
+            }
+        }
+
+        if trackersDirty {
+            saveTrackers()
+        }
+
+        guard alertsEnabled, !emittedAlerts.isEmpty else { return }
+
+        // Deliver alerts cleanly (staggered if >1 fired simultaneously so each toast stays readable)
+        for (idx, alert) in emittedAlerts.prefix(2).enumerated() {
+            if idx == 0 {
+                onQuotaAlert?(alert)
+            } else {
+                let work = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.onQuotaAlert?(alert)
+                    }
+                }
+                staggeredAlertWorkItems.append(work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(idx) * 4.8, execute: work)
+            }
+        }
+    }
+
+    private func makeThresholdAlert(
+        group: AgyQuotaGroup,
+        bucket: AgyQuotaBucket,
+        threshold: Int,
+        currentPercent: Int,
+        now: Date
+    ) -> AgyAlertEvent {
+        let kind: AgyAlertKind = threshold <= 10 ? .error : .approval
+        let title: String
+        switch threshold {
+        case 0:
+            title = "\(group.alertBrandTitle) \(bucket.alertWindowName)已用完"
+        case 10:
+            title = "\(group.alertBrandTitle) \(bucket.alertWindowName)告急（剩 \(currentPercent)%）"
+        case 20:
+            title = "\(group.alertBrandTitle) \(bucket.alertWindowName)仅剩 \(currentPercent)%"
+        default:
+            title = "\(group.alertBrandTitle) \(bucket.alertWindowName)已用过半（剩 \(currentPercent)%）"
+        }
+
+        let resetPart: String = {
+            if let clock = bucket.exactResetClockText(relativeTo: now) {
+                return "预计 \(clock) 重置（\(bucket.resetCountdownText(relativeTo: now))）"
+            }
+            return "点击查看完整模型额度详情"
+        }()
+
+        return AgyAlertEvent(
+            id: UUID().uuidString,
+            conversationId: "quota-threshold-\(bucket.id)-\(threshold)",
+            kind: kind,
+            title: title,
+            subtitle: resetPart,
+            workspace: "ModelQuota",
+            timestamp: now.timeIntervalSince1970
+        )
+    }
+
+    private func makeUpcomingResetAlertIfNeeded(
+        group: AgyQuotaGroup,
+        bucket: AgyQuotaBucket,
+        tracker: inout QuotaBucketTracker,
+        now: Date
+    ) -> AgyAlertEvent? {
+        guard !tracker.alertedResetSoon,
+              bucket.remainingPercent <= Self.resetReminderMaxRemainingPercent,
+              let resetDate = bucket.resetDate,
+              bucket.hasValidResetDate else {
+            return nil
+        }
+
+        let secondsLeft = resetDate.timeIntervalSince(now)
+        let leadWindow: TimeInterval = bucket.isFiveHourWindow
+            ? Self.fiveHourResetLeadSeconds
+            : Self.weeklyResetLeadSeconds
+
+        guard secondsLeft > 60 && secondsLeft <= leadWindow else {
+            return nil
+        }
+
+        tracker.alertedResetSoon = true
+        let countdown = bucket.resetCountdownText(relativeTo: now)
+        let clockStr = bucket.exactResetClockText(relativeTo: now) ?? ""
+        let title = "\(group.alertBrandTitle) \(bucket.alertWindowName)即将重置"
+        let subtitle = clockStr.isEmpty
+            ? "当前剩余 \(bucket.remainingPercent)% · \(countdown)恢复满额"
+            : "当前剩余 \(bucket.remainingPercent)% · \(clockStr) 恢复满额（\(countdown)）"
+
+        return AgyAlertEvent(
+            id: UUID().uuidString,
+            conversationId: "quota-reset-soon-\(bucket.id)-\(bucket.resetCycleKey)",
+            kind: .success,
+            title: title,
+            subtitle: subtitle,
+            workspace: "ModelQuota",
+            timestamp: now.timeIntervalSince1970
+        )
+    }
+
+    /// Schedules a single precision timer for the nearest upcoming reset-lead boundary or reset completion
+    /// so "X hours until reset" and "quota restored" alerts fire accurately without busy polling.
+    private func scheduleNextPrecisionResetCheck() {
+        precisionResetWorkItem?.cancel()
+        precisionResetWorkItem = nil
+
+        guard alertsEnabled, isCliAvailable else { return }
+
+        let now = Date()
+        var earliestDelay: TimeInterval?
+
+        for group in groups {
+            for bucket in group.orderedBuckets {
+                guard bucket.remainingPercent <= Self.resetReminderMaxRemainingPercent,
+                      let resetDate = bucket.resetDate,
+                      bucket.hasValidResetDate else {
+                    continue
+                }
+
+                let tracker = bucketTrackers[bucket.id]
+                let leadWindow = bucket.isFiveHourWindow
+                    ? Self.fiveHourResetLeadSeconds
+                    : Self.weeklyResetLeadSeconds
+
+                // 1. Trigger right when entering the "upcoming reset" lead window
+                if tracker?.alertedResetSoon != true {
+                    let leadFireDate = resetDate.addingTimeInterval(-leadWindow + 15)
+                    let delay = leadFireDate.timeIntervalSince(now)
+                    if delay > 5 && delay < backgroundPollInterval {
+                        earliestDelay = min(earliestDelay ?? delay, delay)
+                    }
+                }
+
+                // 2. Trigger ~45s after resetDate to announce full recovery
+                let postResetDelay = resetDate.addingTimeInterval(45).timeIntervalSince(now)
+                if postResetDelay > 5 && postResetDelay < 3600 * 12 {
+                    earliestDelay = min(earliestDelay ?? postResetDelay, postResetDelay)
+                }
+            }
+        }
+
+        guard let delay = earliestDelay else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.alertsEnabled else { return }
+                self.refresh(force: false)
+            }
+        }
+        precisionResetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func makePreviewQuotaAlert() -> AgyAlertEvent {
+        let now = Date()
+        if let group = groups.first(where: { $0.isGeminiGroup }) ?? groups.first,
+           let bucket = group.fiveHourBucket ?? group.orderedBuckets.first {
+            let clock = bucket.exactResetClockText(relativeTo: now) ?? "今天 14:15"
+            let countdown = bucket.hasValidResetDate ? bucket.resetCountdownText(relativeTo: now) : "1小时20分后"
+            return AgyAlertEvent(
+                id: UUID().uuidString,
+                conversationId: "quota-preview-\(UUID().uuidString)",
+                kind: .approval,
+                title: "\(group.alertBrandTitle) \(bucket.alertWindowName)仅剩 \(min(bucket.remainingPercent, 20))%",
+                subtitle: "预计 \(clock) 重置（\(countdown)）· 点击查看额度",
+                workspace: "ModelQuota",
+                timestamp: now.timeIntervalSince1970
+            )
+        }
+        return AgyAlertEvent(
+            id: UUID().uuidString,
+            conversationId: "quota-preview-\(UUID().uuidString)",
+            kind: .approval,
+            title: "Gemini 5 小时额度仅剩 20%",
+            subtitle: "预计 今天 14:15 重置（45分钟后）· 点击查看额度",
+            workspace: "ModelQuota",
+            timestamp: now.timeIntervalSince1970
+        )
+    }
+
+    // MARK: - Persistence
+    private func loadCachedSnapshot() {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey),
+              let cached = try? JSONDecoder().decode(CachedQuotaSnapshot.self, from: data),
+              !cached.groups.isEmpty else {
+            return
+        }
+        self.groups = cached.groups
+        self.summaryDescription = cached.description
+        self.lastUpdatedAt = cached.updatedAt
+        self.isDirty = Date().timeIntervalSince(cached.updatedAt) >= cacheTTL
+    }
+
+    private func saveCachedSnapshot(_ snapshot: CachedQuotaSnapshot) {
+        if let data = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(data, forKey: cacheKey)
+        }
+    }
+
+    private func loadTrackers() {
+        guard let data = UserDefaults.standard.data(forKey: trackerKey),
+              let decoded = try? JSONDecoder().decode([String: QuotaBucketTracker].self, from: data) else {
+            return
+        }
+        self.bucketTrackers = decoded
+    }
+
+    private func saveTrackers() {
+        if let data = try? JSONEncoder().encode(bucketTrackers) {
+            UserDefaults.standard.set(data, forKey: trackerKey)
+        }
     }
 
     private enum FetchOutcome: Sendable {
@@ -306,5 +871,35 @@ final class AntigravityQuotaService: ObservableObject {
         }
 
         return ParsedQuotaPayload(description: summaryDesc, groups: groups)
+    }
+}
+
+private final class QuotaDateFormatterCache: @unchecked Sendable {
+    static let shared = QuotaDateFormatterCache()
+
+    private let lock = NSLock()
+    private let hmFormatter: DateFormatter
+    private let mdhmFormatter: DateFormatter
+
+    private init() {
+        let hm = DateFormatter()
+        hm.dateFormat = "HH:mm"
+        self.hmFormatter = hm
+
+        let md = DateFormatter()
+        md.dateFormat = "MM/dd HH:mm"
+        self.mdhmFormatter = md
+    }
+
+    func formatHourMinute(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return hmFormatter.string(from: date)
+    }
+
+    func formatMonthDayTime(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return mdhmFormatter.string(from: date)
     }
 }

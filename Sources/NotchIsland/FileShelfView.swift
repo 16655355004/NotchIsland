@@ -124,6 +124,7 @@ final class DragSourceContainerView<Content: View>: NSView, NSDraggingSource {
 // MARK: - File Shelf View
 struct FileShelfView: View {
     @ObservedObject var store: FileShelfStore
+    @ObservedObject var downloadsMonitor: DownloadsMonitor
     let isExternalDragTargeted: Bool
     let onDragOutStateChanged: (Bool) -> Void
 
@@ -163,6 +164,21 @@ struct FileShelfView: View {
 
                 Spacer()
 
+                Button(action: { store.grabLatestDownload(from: downloadsMonitor) }) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("最新下载")
+                            .font(.system(size: 9.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color(red: 0.45, green: 0.82, blue: 1.0))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color(red: 0.30, green: 0.70, blue: 1.0).opacity(0.14)))
+                }
+                .buttonStyle(.plain)
+                .help("抓取 ~/Downloads 目录中最新下载的文件到中转站")
+
                 Button(action: { store.grabLatestScreenshot() }) {
                     HStack(spacing: 3.5) {
                         Image(systemName: "camera.viewfinder")
@@ -171,7 +187,7 @@ struct FileShelfView: View {
                             .font(.system(size: 9.5, weight: .medium))
                     }
                     .foregroundStyle(.white.opacity(0.76))
-                    .padding(.horizontal, 7.5)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color.white.opacity(0.08)))
                 }
@@ -268,11 +284,12 @@ struct FileShelfView: View {
                 } else {
                     VStack(spacing: 6) {
                         ScrollView(.vertical, showsIndicators: false) {
-                            VStack(spacing: 5) {
+                            LazyVStack(spacing: 5) {
                                 ForEach(store.items) { item in
                                     ShelfFileRow(
                                         item: item,
                                         isHovered: hoveredID == item.id,
+                                        isRunningOCR: store.ocrRunningItemID == item.id,
                                         onHoverChanged: { hovering in
                                             if hovering {
                                                 hoveredID = item.id
@@ -282,6 +299,8 @@ struct FileShelfView: View {
                                         },
                                         onDragStarted: { onDragOutStateChanged(true) },
                                         onDragEnded: { onDragOutStateChanged(false) },
+                                        onOCR: item.isImageFile ? { store.recognizeText(for: item) } : nil,
+                                        onOpen: { store.openFile(item) },
                                         onAirDrop: { store.shareViaAirDrop([item.url]) },
                                         onReveal: { store.revealInFinder(item) },
                                         onRemove: { store.remove(item) }
@@ -344,9 +363,12 @@ struct FileShelfView: View {
 private struct ShelfFileRow: View {
     let item: ShelfFileItem
     let isHovered: Bool
+    let isRunningOCR: Bool
     let onHoverChanged: (Bool) -> Void
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
+    let onOCR: (() -> Void)?
+    let onOpen: () -> Void
     let onAirDrop: () -> Void
     let onReveal: () -> Void
     let onRemove: () -> Void
@@ -366,11 +388,22 @@ private struct ShelfFileRow: View {
                         .frame(width: 24, height: 24)
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(item.name)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        HStack(spacing: 5) {
+                            Text(item.name)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            if item.isFromDownload {
+                                Text("下载")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.18)))
+                            }
+                        }
 
                         Text(item.fileSizeText)
                             .font(.system(size: 9.5, design: .rounded))
@@ -385,6 +418,37 @@ private struct ShelfFileRow: View {
 
             // Fixed-width action slot (zero layout shift on hover)
             HStack(spacing: 4) {
+                if let onOCR {
+                    Button(action: onOCR) {
+                        Group {
+                            if isRunningOCR {
+                                ProgressView()
+                                    .scaleEffect(0.42)
+                                    .frame(width: 10, height: 10)
+                            } else {
+                                Image(systemName: "text.viewfinder")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(Color(red: 0.45, green: 0.84, blue: 1.0))
+                            }
+                        }
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color(red: 0.30, green: 0.72, blue: 1.0).opacity(0.16)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRunningOCR)
+                    .help("离线 OCR 提取图片文字并复制")
+                }
+
+                Button(action: onOpen) {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.80))
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .help("打开文件")
+
                 Button(action: onAirDrop) {
                     Image(systemName: "airplayaudio")
                         .font(.system(size: 9, weight: .semibold))

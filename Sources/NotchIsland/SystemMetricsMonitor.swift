@@ -112,6 +112,9 @@ final class SystemMetricsMonitor: ObservableObject {
             img = NSImage(systemSymbolName: "gearshape.2.fill", accessibilityDescription: nil) ?? NSImage()
         }
         img.size = NSSize(width: 22, height: 22)
+        if iconCache.count >= 80 {
+            iconCache.removeAll(keepingCapacity: true)
+        }
         iconCache[key] = img
         return img
     }
