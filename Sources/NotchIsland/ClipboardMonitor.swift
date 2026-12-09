@@ -90,6 +90,8 @@ final class ClipboardMonitor: ObservableObject {
     private let appSupportDir: URL
     private let imagesDir: URL
     private let storageURL: URL
+    private let saveQueue = DispatchQueue(label: "com.dwh.NotchIsland.clipboard.save", qos: .utility)
+    private var pendingSaveWorkItem: DispatchWorkItem?
 
     private let concealedTypes: Set<NSPasteboard.PasteboardType> = [
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
@@ -370,71 +372,92 @@ final class ClipboardMonitor: ObservableObject {
             return
         }
 
-        // 3. Copied image -> store cleanly as PNG file in Application Support
-        if let image = NSImage(pasteboard: pb) {
-            let pngData: Data?
-            if let existingPNG = pb.data(forType: .png), existingPNG.count <= 12 * 1024 * 1024 {
-                pngData = existingPNG
-            } else if let tiff = image.tiffRepresentation,
-                      tiff.count <= 20 * 1024 * 1024,
-                      let rep = NSBitmapImageRep(data: tiff),
-                      let converted = rep.representation(using: .png, properties: [:]) {
-                pngData = converted
-            } else {
-                pngData = nil
+        // 3. Copied image -> offload PNG encoding, dedupe & disk I/O off the main thread
+        let rawPNGData = pb.data(forType: .png)
+        let rawTIFFData = rawPNGData == nil ? pb.data(forType: .tiff) : nil
+        if rawPNGData != nil || rawTIFFData != nil {
+            let existingImageCandidates: [(id: UUID, byteCount: Int, url: URL)] = items.compactMap { item in
+                guard item.kind == .image,
+                      let count = item.imageByteCount,
+                      let url = imageURL(for: item) else { return nil }
+                return (item.id, count, url)
             }
+            let targetImagesDir = imagesDir
 
-            guard let data = pngData, !data.isEmpty, data.count <= 12 * 1024 * 1024 else { return }
+            Task.detached(priority: .utility) { [weak self] in
+                let pngData: Data?
+                if let existingPNG = rawPNGData, existingPNG.count <= 12 * 1024 * 1024 {
+                    pngData = existingPNG
+                } else if let tiff = rawTIFFData,
+                          tiff.count <= 20 * 1024 * 1024,
+                          let rep = NSBitmapImageRep(data: tiff),
+                          let converted = rep.representation(using: .png, properties: [:]) {
+                    pngData = converted
+                } else {
+                    pngData = nil
+                }
 
-            // Avoid duplicate image insert by checking byte count + quick prefix/suffix match
-            if let existing = items.first(where: { $0.kind == .image && $0.imageByteCount == data.count }),
-               let existingURL = imageURL(for: existing),
-               let existingData = try? Data(contentsOf: existingURL),
-               existingData == data {
-                // Promote existing entry
-                let promoted = ClipboardEntry(
-                    id: existing.id,
-                    kind: .image,
-                    preview: existing.preview,
-                    fullText: nil,
-                    fileURLs: nil,
-                    imageFileName: existing.imageFileName,
-                    imageByteCount: existing.imageByteCount,
-                    timestamp: Date(),
-                    isPinned: existing.isPinned
-                )
-                items.removeAll { $0.id == existing.id }
-                items.insert(promoted, at: 0)
-                sortItems()
-                saveItems()
-                return
+                guard let data = pngData, !data.isEmpty, data.count <= 12 * 1024 * 1024 else { return }
+
+                // Off-main-thread duplicate image check
+                if let matched = existingImageCandidates.first(where: { candidate in
+                    candidate.byteCount == data.count && (try? Data(contentsOf: candidate.url)) == data
+                }) {
+                    await MainActor.run { [weak self] in
+                        self?.promoteExistingImage(id: matched.id)
+                    }
+                    return
+                }
+
+                guard let rep = NSBitmapImageRep(data: data) else { return }
+                let pixelWidth = rep.pixelsWide > 0 ? rep.pixelsWide : Int(rep.size.width)
+                let pixelHeight = rep.pixelsHigh > 0 ? rep.pixelsHigh : Int(rep.size.height)
+
+                let entryID = UUID()
+                let fileName = "\(entryID.uuidString).png"
+                let targetFile = targetImagesDir.appendingPathComponent(fileName)
+                do {
+                    try SecureFileWriter.writeAtomically(data, to: targetFile, permissions: 0o600)
+                } catch {
+                    return
+                }
+
+                let preview = "图片 (\(pixelWidth) × \(pixelHeight))"
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.insertEntry(ClipboardEntry(
+                        id: entryID,
+                        kind: .image,
+                        preview: preview,
+                        fullText: nil,
+                        fileURLs: nil,
+                        imageFileName: fileName,
+                        imageByteCount: data.count,
+                        timestamp: Date(),
+                        isPinned: false
+                    ))
+                }
             }
-
-            let entryID = UUID()
-            let fileName = "\(entryID.uuidString).png"
-            let targetFile = imagesDir.appendingPathComponent(fileName)
-            do {
-                try data.write(to: targetFile, options: .atomic)
-            } catch {
-                return
-            }
-
-            let cost = max(1, Int(image.size.width * image.size.height * 4))
-            imageCache.setObject(image, forKey: entryID as NSUUID, cost: cost)
-            let size = image.size
-            let preview = "图片 (\(Int(size.width)) × \(Int(size.height)))"
-            insertEntry(ClipboardEntry(
-                id: entryID,
-                kind: .image,
-                preview: preview,
-                fullText: nil,
-                fileURLs: nil,
-                imageFileName: fileName,
-                imageByteCount: data.count,
-                timestamp: Date(),
-                isPinned: false
-            ))
         }
+    }
+
+    private func promoteExistingImage(id: UUID) {
+        guard let existing = items.first(where: { $0.id == id }) else { return }
+        let promoted = ClipboardEntry(
+            id: existing.id,
+            kind: .image,
+            preview: existing.preview,
+            fullText: nil,
+            fileURLs: nil,
+            imageFileName: existing.imageFileName,
+            imageByteCount: existing.imageByteCount,
+            timestamp: Date(),
+            isPinned: existing.isPinned
+        )
+        items.removeAll { $0.id == existing.id }
+        items.insert(promoted, at: 0)
+        sortItems()
+        saveItems()
     }
 
     private func insertEntry(_ incoming: ClipboardEntry) {
@@ -510,13 +533,16 @@ final class ClipboardMonitor: ObservableObject {
         }
 
         let targetURL = storageURL
-        Task.detached(priority: .utility) {
+        pendingSaveWorkItem?.cancel()
+        let work = DispatchWorkItem {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             if let data = try? encoder.encode(payload) {
-                try? data.write(to: targetURL, options: .atomic)
+                try? SecureFileWriter.writeAtomically(data, to: targetURL, permissions: 0o600)
             }
         }
+        pendingSaveWorkItem = work
+        saveQueue.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     private func loadPersistedItems() {

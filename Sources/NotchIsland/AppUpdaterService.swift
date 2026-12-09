@@ -52,11 +52,12 @@ final class AppUpdaterService: ObservableObject {
 
     private var scheduledCheckTimer: Timer?
     private var initialCheckWorkItem: DispatchWorkItem?
+    private var activeDownloadSession: URLSession?
     private var activeDownloadTask: URLSessionDownloadTask?
     private var downloadDelegate: ProgressDownloadDelegate?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.4.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.5"
     }
 
     var expectedBundleID: String {
@@ -114,6 +115,9 @@ final class AppUpdaterService: ObservableObject {
         scheduledCheckTimer = nil
         activeDownloadTask?.cancel()
         activeDownloadTask = nil
+        activeDownloadSession?.invalidateAndCancel()
+        activeDownloadSession = nil
+        downloadDelegate = nil
     }
 
     func checkForUpdatesIfDue() {
@@ -188,6 +192,13 @@ final class AppUpdaterService: ObservableObject {
             return
         }
 
+        guard ShellSecurity.isTrustedGitHubReleaseURL(release.zipDownloadURL),
+              let shaURL = release.sha256DownloadURL,
+              ShellSecurity.isTrustedGitHubReleaseURL(shaURL) else {
+            status = .failed("更新来源或校验文件不安全，已中止下载")
+            return
+        }
+
         status = .downloading(version: release.version, progress: 0.02)
 
         let stageBase = FileManager.default.temporaryDirectory
@@ -209,6 +220,8 @@ final class AppUpdaterService: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.activeDownloadTask = nil
+                    self.activeDownloadSession?.finishTasksAndInvalidate()
+                    self.activeDownloadSession = nil
                     self.downloadDelegate = nil
 
                     if let error {
@@ -229,6 +242,7 @@ final class AppUpdaterService: ObservableObject {
 
         self.downloadDelegate = delegate
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        self.activeDownloadSession = session
         var req = URLRequest(url: release.zipDownloadURL)
         req.setValue("NotchIsland/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         let task = session.downloadTask(with: req)
@@ -245,13 +259,15 @@ final class AppUpdaterService: ObservableObject {
 
         Task.detached(priority: .userInitiated) {
             do {
-                // 1. Optional SHA-256 verification when Release ships `.zip.sha256`
-                if let shaURL = release.sha256DownloadURL {
-                    let expectedHash = try await Self.fetchExpectedSHA256(from: shaURL)
-                    let actualHash = try Self.computeFileSHA256(at: localZipURL)
-                    guard expectedHash.lowercased() == actualHash.lowercased() else {
-                        throw UpdaterError.checksumMismatch
-                    }
+                // 1. Mandatory SHA-256 verification (fail closed if missing or mismatched)
+                guard let shaURL = release.sha256DownloadURL,
+                      ShellSecurity.isTrustedGitHubReleaseURL(shaURL) else {
+                    throw UpdaterError.missingChecksum
+                }
+                let expectedHash = try await Self.fetchExpectedSHA256(from: shaURL)
+                let actualHash = try Self.computeFileSHA256(at: localZipURL)
+                guard expectedHash.lowercased() == actualHash.lowercased() else {
+                    throw UpdaterError.checksumMismatch
                 }
 
                 // 2. Unpack ZIP with native `ditto`
@@ -269,7 +285,7 @@ final class AppUpdaterService: ObservableObject {
                     throw UpdaterError.extractFailed
                 }
 
-                // 3. Locate extracted `NotchIsland.app` and verify bundle metadata
+                // 3. Locate extracted `NotchIsland.app` and verify bundle metadata + code signature
                 guard let newAppURL = Self.findAppBundle(in: extractDir) else {
                     throw UpdaterError.appNotFoundInArchive
                 }
@@ -282,7 +298,9 @@ final class AppUpdaterService: ObservableObject {
                     throw UpdaterError.invalidBundleMetadata
                 }
 
-                // 4. Launch detached atomic swap-and-relaunch helper script
+                try Self.verifyCodeSignature(newAppURL: newAppURL, currentAppPath: targetAppPath)
+
+                // 4. Launch detached atomic swap-and-relaunch helper script (0o700)
                 let scriptURL = stageBase.appendingPathComponent("apply_update.sh")
                 let backupPath = stageBase.appendingPathComponent("NotchIsland-backup.app").path
                 let scriptContent = """
@@ -317,8 +335,10 @@ final class AppUpdaterService: ObservableObject {
                     exit 1
                 fi
                 """
-                try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
-                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+                guard let scriptData = scriptContent.data(using: .utf8) else {
+                    throw UpdaterError.extractFailed
+                }
+                try SecureFileWriter.writeAtomically(scriptData, to: scriptURL, permissions: 0o700)
 
                 let launcher = Process()
                 launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -351,17 +371,21 @@ final class AppUpdaterService: ObservableObject {
 
     // MARK: - Networking, Checksum & Semantic Version Helpers
     enum UpdaterError: LocalizedError {
+        case missingChecksum
         case checksumMismatch
         case extractFailed
         case appNotFoundInArchive
         case invalidBundleMetadata
+        case invalidCodeSignature
 
         var errorDescription: String? {
             switch self {
+            case .missingChecksum: return "更新缺少 SHA-256 校验文件，已中止安装"
             case .checksumMismatch: return "SHA-256 校验未通过，已中止安装"
             case .extractFailed: return "解压更新包失败"
             case .appNotFoundInArchive: return "更新包中未找到 NotchIsland.app"
-            case .invalidBundleMetadata: return "新版本应用签名标识不匹配"
+            case .invalidBundleMetadata: return "新版本应用 Bundle ID 不匹配"
+            case .invalidCodeSignature: return "新版本代码签名或证书身份校验失败，已中止安装"
             }
         }
     }
@@ -398,7 +422,8 @@ final class AppUpdaterService: ObservableObject {
             for asset in assets {
                 guard let name = asset["name"] as? String,
                       let urlStr = asset["browser_download_url"] as? String,
-                      let url = URL(string: urlStr) else { continue }
+                      let url = URL(string: urlStr),
+                      ShellSecurity.isTrustedGitHubReleaseURL(url) else { continue }
                 if name.hasSuffix(".zip") && name.localizedCaseInsensitiveContains("NotchIsland") {
                     zipURL = url
                 } else if name.hasSuffix(".zip.sha256") && name.localizedCaseInsensitiveContains("NotchIsland") {
@@ -406,8 +431,10 @@ final class AppUpdaterService: ObservableObject {
                 }
             }
 
-            guard let finalZipURL = zipURL else {
-                return .failure("最新 Release 未附带 ZIP 更新包")
+            guard let finalZipURL = zipURL,
+                  let finalShaURL = shaURL,
+                  ShellSecurity.isTrustedGitHubReleaseURL(htmlURL) else {
+                return .failure("最新 Release 缺少受信任的 ZIP 更新包或 SHA-256 校验文件")
             }
 
             return .success(AppReleaseInfo(
@@ -415,7 +442,7 @@ final class AppUpdaterService: ObservableObject {
                 version: version,
                 htmlURL: htmlURL,
                 zipDownloadURL: finalZipURL,
-                sha256DownloadURL: shaURL,
+                sha256DownloadURL: finalShaURL,
                 releaseNotes: notes
             ))
         } catch {
@@ -434,10 +461,60 @@ final class AppUpdaterService: ObservableObject {
             .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
             .first
             .map(String.init) ?? ""
-        guard token.count == 64 else {
+        let hexChars = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        guard token.count == 64,
+              token.unicodeScalars.allSatisfy({ hexChars.contains($0) }) else {
             throw UpdaterError.checksumMismatch
         }
         return token
+    }
+
+    /// Verifies the downloaded app bundle's code signature (`codesign --verify --deep --strict`)
+    /// and ensures its Team ID matches the currently running app when signed with a certificate.
+    nonisolated private static func verifyCodeSignature(newAppURL: URL, currentAppPath: String) throws {
+        let verify = Process()
+        verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        verify.arguments = ["--verify", "--deep", "--strict", newAppURL.path]
+        verify.standardOutput = FileHandle.nullDevice
+        verify.standardError = FileHandle.nullDevice
+        try verify.run()
+        verify.waitUntilExit()
+        guard verify.terminationStatus == 0 else {
+            throw UpdaterError.invalidCodeSignature
+        }
+
+        if let currentTeamID = readSigningTeamID(forAppAt: currentAppPath), !currentTeamID.isEmpty {
+            let newTeamID = readSigningTeamID(forAppAt: newAppURL.path)
+            guard newTeamID == currentTeamID else {
+                throw UpdaterError.invalidCodeSignature
+            }
+        }
+    }
+
+    nonisolated private static func readSigningTeamID(forAppAt path: String) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        proc.arguments = ["-dv", "--verbose=2", path]
+        let errPipe = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = errPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard let output = String(data: data, encoding: .utf8) else { return nil }
+        for line in output.split(separator: "\n") {
+            if line.hasPrefix("TeamIdentifier=") {
+                let value = String(line.dropFirst("TeamIdentifier=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if value != "not set" && !value.isEmpty {
+                    return value
+                }
+            }
+        }
+        return nil
     }
 
     nonisolated static func computeFileSHA256(at url: URL) throws -> String {

@@ -22,6 +22,7 @@ let package = Package(
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ServiceManagement"),
+                .linkedFramework("Security"),
                 .linkedFramework("Vision")
             ]
         )

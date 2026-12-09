@@ -60,21 +60,33 @@ final class PortMonitor: ObservableObject {
         }
     }
 
+    private static let gracefulOnlyDatabasePrefixes = [
+        "postgres", "mysql", "mysqld", "redis", "mongod", "mariadb"
+    ]
+
     func killEntry(_ entry: ListeningPortEntry, force: Bool = false) {
         guard !entry.isSystemProtected else {
             showBanner("系统核心进程 \(entry.processName) 已受保护")
             return
         }
+        guard entry.pid != ProcessInfo.processInfo.processIdentifier else {
+            showBanner("已跳过当前 NotchIsland 自身进程")
+            return
+        }
 
+        let lowerName = entry.processName.lowercased()
+        let isDatabase = Self.gracefulOnlyDatabasePrefixes.contains(where: { lowerName.hasPrefix($0) })
         let sig: Int32 = force ? SIGKILL : SIGTERM
         let rc = Darwin.kill(entry.pid, sig)
 
         if rc == 0 {
-            showBanner("已清理 :\(entry.port) (\(entry.processName))")
+            showBanner(isDatabase && !force
+                ? "已向数据库 :\(entry.port) (\(entry.processName)) 发送优雅退出信号"
+                : "已清理 :\(entry.port) (\(entry.processName))")
             Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(350))
-                // If process ignored SIGTERM and is still alive, send SIGKILL once for reliable cleanup
-                if !force && Darwin.kill(entry.pid, 0) == 0 {
+                try? await Task.sleep(for: .milliseconds(isDatabase ? 700 : 350))
+                // Never auto-escalate to SIGKILL for database daemons (risk of page corruption)
+                if !force && !isDatabase && Darwin.kill(entry.pid, 0) == 0 {
                     _ = Darwin.kill(entry.pid, SIGKILL)
                     try? await Task.sleep(for: .milliseconds(250))
                 }
@@ -138,12 +150,13 @@ final class PortMonitor: ObservableObject {
         var seen = Set<String>()
         var results: [ListeningPortEntry] = []
 
+        let selfPID = ProcessInfo.processInfo.processIdentifier
         for line in output.split(separator: "\n").dropFirst() {
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count >= 9 else { continue }
 
             let rawCommand = String(parts[0]).replacingOccurrences(of: "\\x20", with: " ")
-            guard let pid = Int32(parts[1]) else { continue }
+            guard let pid = Int32(parts[1]), pid != selfPID else { continue }
 
             // Find the address:port token immediately before "(LISTEN)" or last token containing ":"
             let hostPortToken: String

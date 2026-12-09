@@ -39,10 +39,14 @@ struct OpenAIModelProfile: Codable, Equatable, Identifiable, Sendable {
             raw.removeLast()
         }
         guard !raw.isEmpty else { return nil }
+        let url: URL?
         if raw.hasSuffix("/chat/completions") {
-            return URL(string: raw)
+            url = URL(string: raw)
+        } else {
+            url = URL(string: "\(raw)/chat/completions")
         }
-        return URL(string: "\(raw)/chat/completions")
+        guard let url, ShellSecurity.isAllowedAIEndpointURL(url) else { return nil }
+        return url
     }
 }
 
@@ -59,17 +63,9 @@ struct AskAIConfig: Codable, Equatable, Sendable {
             model: "deepseek-chat",
             reasoningEffort: .medium
         )
-        let prorise = OpenAIModelProfile(
-            id: "preset-prorisehub",
-            name: "ProRiseHub",
-            baseURL: "https://newapi.prorisehub.com/v1",
-            apiKey: "",
-            model: "gpt-4o-mini",
-            reasoningEffort: .medium
-        )
         return AskAIConfig(
             activeProfileID: deepseek.id,
-            profiles: [deepseek, prorise]
+            profiles: [deepseek]
         )
     }
 }
@@ -148,6 +144,7 @@ final class SelectionAskAIService: ObservableObject {
     func deleteProfile(id: String) {
         guard config.profiles.count > 1 else { return }
         config.profiles.removeAll { $0.id == id }
+        KeychainSecretStore.delete(account: Self.keychainAccount(for: id))
         if config.activeProfileID == id, let first = config.profiles.first {
             config.activeProfileID = first.id
         }
@@ -188,7 +185,7 @@ final class SelectionAskAIService: ObservableObject {
             return
         }
         guard let endpointURL = profile.normalizedCompletionsURL else {
-            errorMessage = "接口地址无效：\(profile.baseURL)"
+            errorMessage = "接口地址无效（仅允许 https:// 或本机 localhost）：\(profile.baseURL)"
             return
         }
         guard !profile.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -403,7 +400,11 @@ final class SelectionAskAIService: ObservableObject {
         window.makeKeyAndOrderFront(nil)
     }
 
-    // MARK: - Disk Persistence (0600)
+    // MARK: - Keychain & Disk Persistence (0600)
+
+    private static func keychainAccount(for profileID: String) -> String {
+        "ai-profile-\(profileID)"
+    }
 
     private static func loadConfigFromDisk() -> AskAIConfig {
         guard let data = try? Data(contentsOf: configFileURL),
@@ -414,18 +415,45 @@ final class SelectionAskAIService: ObservableObject {
         if !decoded.profiles.contains(where: { $0.id == decoded.activeProfileID }) {
             decoded.activeProfileID = decoded.profiles[0].id
         }
+
+        // Hydrate API keys from Keychain; auto-migrate any legacy plaintext keys out of JSON
+        var needsScrubWrite = false
+        for idx in decoded.profiles.indices {
+            let pid = decoded.profiles[idx].id
+            let account = keychainAccount(for: pid)
+            let legacyKey = decoded.profiles[idx].apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !legacyKey.isEmpty {
+                if KeychainSecretStore.save(legacyKey, account: account) {
+                    needsScrubWrite = true
+                }
+                decoded.profiles[idx].apiKey = legacyKey
+            } else if let keychainKey = KeychainSecretStore.read(account: account) {
+                decoded.profiles[idx].apiKey = keychainKey
+            }
+        }
+
+        if needsScrubWrite {
+            Self.persistScrubbedConfig(decoded)
+        }
         return decoded
     }
 
     private func saveConfigToDisk() {
-        let url = Self.configFileURL
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for profile in config.profiles {
+            KeychainSecretStore.save(profile.apiKey, account: Self.keychainAccount(for: profile.id))
+        }
+        Self.persistScrubbedConfig(config)
+    }
+
+    private static func persistScrubbedConfig(_ cfg: AskAIConfig) {
+        var scrubbed = cfg
+        for idx in scrubbed.profiles.indices {
+            scrubbed.profiles[idx].apiKey = ""
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(config) else { return }
-        try? data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        guard let data = try? encoder.encode(scrubbed) else { return }
+        try? SecureFileWriter.writeAtomically(data, to: configFileURL, permissions: 0o600)
     }
 }
 
@@ -634,7 +662,7 @@ private struct SelectionAIConfigView: View {
         let newProfile = OpenAIModelProfile(
             id: "custom-\(UUID().uuidString.prefix(8))",
             name: "自定义模型",
-            baseURL: "https://newapi.prorisehub.com/v1",
+            baseURL: "",
             apiKey: "",
             model: "gpt-4o-mini",
             reasoningEffort: .medium

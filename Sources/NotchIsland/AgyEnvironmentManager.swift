@@ -48,10 +48,13 @@ final class AgyEnvironmentManager: ObservableObject {
     }
 
     func openTerminalForAgyLogin() {
+        let cliPath = agyCliPath ?? "\(NSHomeDirectory())/.local/bin/agy"
+        let shellCmd = ShellSecurity.posixSingleQuote(cliPath)
+        let escapedForAppleScript = ShellSecurity.appleScriptEscape(shellCmd)
         let script = """
         tell application "Terminal"
             activate
-            do script "\(agyCliPath ?? "$HOME/.local/bin/agy")"
+            do script "\(escapedForAppleScript)"
         end tell
         """
         if let appleScript = NSAppleScript(source: script) {
@@ -85,10 +88,7 @@ final class AgyEnvironmentManager: ObservableObject {
         proc.arguments = ["-lc", Self.officialCliInstallCommand]
         proc.standardInput = FileHandle.nullDevice
 
-        var env = ProcessInfo.processInfo.environment
-        let extraPaths = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        env["PATH"] = extraPaths + (env["PATH"].map { ":\($0)" } ?? "")
-        proc.environment = env
+        proc.environment = AgyProcessEnvironment.sanitizedEnvironment()
 
         let pipe = Pipe()
         proc.standardOutput = pipe

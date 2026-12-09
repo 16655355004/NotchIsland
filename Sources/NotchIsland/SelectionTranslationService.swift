@@ -87,7 +87,7 @@ final class SelectionTranslationService: ObservableObject {
         alert.messageText = "配置有道智云翻译 API"
         alert.informativeText = """
         请输入有道智云「文本翻译」应用 ID 和应用密钥。
-        密钥仅保存在本机 ~/Library/Application Support/NotchIsland/translation_config.json（仅当前用户可读），不会上传到其他服务器。
+        应用密钥将安全保存在 macOS 系统钥匙串（Keychain）中，不会以明文写入本地配置文件或上传到其他服务器。
         """
 
         let container = NSStackView()
@@ -140,28 +140,42 @@ final class SelectionTranslationService: ObservableObject {
         translate(last)
     }
 
+    private static let youdaoSecretAccount = "youdao-app-secret"
+
     private static func loadConfigFromDisk() -> TranslationConfig {
         let url = configFileURL
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(TranslationConfig.self, from: data) else {
-            return TranslationConfig()
+        var cfg: TranslationConfig
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode(TranslationConfig.self, from: data) {
+            cfg = decoded
+        } else {
+            cfg = TranslationConfig()
         }
-        return decoded
+
+        let legacySecret = cfg.youdaoAppSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !legacySecret.isEmpty {
+            if KeychainSecretStore.save(legacySecret, account: youdaoSecretAccount) {
+                Self.persistScrubbedConfig(cfg)
+            }
+            cfg.youdaoAppSecret = legacySecret
+        } else if let keychainSecret = KeychainSecretStore.read(account: youdaoSecretAccount) {
+            cfg.youdaoAppSecret = keychainSecret
+        }
+        return cfg
     }
 
     private func saveConfigToDisk() {
-        let url = Self.configFileURL
-        let dir = url.deletingLastPathComponent()
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(config)
-            try data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        } catch {
-            // Non-fatal; keep in-memory config active
-        }
+        KeychainSecretStore.save(config.youdaoAppSecret, account: Self.youdaoSecretAccount)
+        Self.persistScrubbedConfig(config)
+    }
+
+    private static func persistScrubbedConfig(_ cfg: TranslationConfig) {
+        var scrubbed = cfg
+        scrubbed.youdaoAppSecret = ""
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(scrubbed) else { return }
+        try? SecureFileWriter.writeAtomically(data, to: configFileURL, permissions: 0o600)
     }
 
     // MARK: - Translation Dispatch

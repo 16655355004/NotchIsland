@@ -34,12 +34,23 @@ print(tag, zip_url, sha_url)
 ' <<< "${RELEASE_JSON}"
 )
 
-if [[ -z "${ZIP_URL}" ]]; then
-    echo "Error: 未在最新 Release 中找到 NotchIsland ZIP 安装包。" >&2
+if [[ -z "${ZIP_URL}" || -z "${SHA_URL}" ]]; then
+    echo "Error: 未在最新 Release 中找到完整的 NotchIsland ZIP 安装包或 SHA-256 校验文件。" >&2
     exit 1
 fi
 
+validate_github_url() {
+    local url="$1"
+    if [[ ! "${url}" =~ ^https://(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|[^/]+\.githubusercontent\.com)/ ]]; then
+        echo "Error: 拒绝不受信的下载链接：${url}" >&2
+        exit 1
+    fi
+}
+validate_github_url "${ZIP_URL}"
+validate_github_url "${SHA_URL}"
+
 TMP_DIR="$(mktemp -d -t notchisland-install)"
+chmod 700 "${TMP_DIR}"
 cleanup() {
     rm -rf "${TMP_DIR}"
 }
@@ -49,16 +60,19 @@ ZIP_FILE="${TMP_DIR}/NotchIsland-${TAG_NAME}.zip"
 echo "==> 正在下载 NotchIsland ${TAG_NAME}..."
 curl -fL --progress-bar "${ZIP_URL}" -o "${ZIP_FILE}"
 
-if [[ -n "${SHA_URL}" ]]; then
-    echo "==> 正在校验 SHA-256..."
-    EXPECTED_SHA="$(curl -fsSL "${SHA_URL}" | awk '{print $1}')"
-    ACTUAL_SHA="$(/usr/bin/shasum -a 256 "${ZIP_FILE}" | awk '{print $1}')"
-    if [[ -n "${EXPECTED_SHA}" && "${EXPECTED_SHA}" != "${ACTUAL_SHA}" ]]; then
-        echo "Error: SHA-256 校验失败（期望 ${EXPECTED_SHA}，实际 ${ACTUAL_SHA}）。" >&2
-        exit 1
-    fi
-    echo "    SHA-256 校验通过 ✓"
+echo "==> 正在校验 SHA-256..."
+EXPECTED_SHA="$(curl -fsSL "${SHA_URL}" | awk '{print $1}')"
+if [[ ! "${EXPECTED_SHA}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+    echo "Error: 无效的 SHA-256 校验值，已中止安装。" >&2
+    exit 1
 fi
+EXPECTED_SHA_LOWER="$(printf '%s' "${EXPECTED_SHA}" | tr '[:upper:]' '[:lower:]')"
+ACTUAL_SHA="$(/usr/bin/shasum -a 256 "${ZIP_FILE}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+if [[ "${EXPECTED_SHA_LOWER}" != "${ACTUAL_SHA}" ]]; then
+    echo "Error: SHA-256 校验失败（期望 ${EXPECTED_SHA_LOWER}，实际 ${ACTUAL_SHA}）。" >&2
+    exit 1
+fi
+echo "    SHA-256 校验通过 ✓"
 
 echo "==> 正在解压安装包..."
 EXTRACT_DIR="${TMP_DIR}/extracted"
@@ -70,6 +84,13 @@ if [[ -z "${FOUND_APP}" || ! -d "${FOUND_APP}" ]]; then
     echo "Error: 解压包内未找到 ${APP_NAME}。" >&2
     exit 1
 fi
+
+echo "==> 正在验证应用代码签名..."
+if ! /usr/bin/codesign --verify --deep --strict "${FOUND_APP}" >/dev/null 2>&1; then
+    echo "Error: 应用代码签名验证失败，已中止安装。" >&2
+    exit 1
+fi
+echo "    代码签名验证通过 ✓"
 
 if [[ -w "/Applications" ]]; then
     TARGET_DIR="/Applications"

@@ -327,7 +327,11 @@ private struct RawAgyStatusFile: Codable {
 
 @MainActor
 final class AntigravityMonitor: ObservableObject {
-    @Published private(set) var sessions: [AgySessionStatus] = []
+    @Published private(set) var sessions: [AgySessionStatus] = [] {
+        didSet {
+            syncWatchdogPollingState()
+        }
+    }
     @Published var selectedSessionID: String?
     @Published private(set) var activeTranscript: AgyTranscriptSnapshot?
     @Published private(set) var activeBackgroundLog: AgyBackgroundTaskLog?
@@ -699,16 +703,28 @@ final class AntigravityMonitor: ObservableObject {
             dirSource = source
         }
 
-        // Active liveness + fallback safety poll at 1.5s
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.reloadIfNeeded(suppressAlerts: false)
-                self.reconcileActiveSessionsIfNeeded()
+        syncWatchdogPollingState()
+    }
+
+    private func syncWatchdogPollingState() {
+        let hasRunning = sessions.contains(where: { $0.status == .running })
+        let needsPolling = hasRunning || dirSource == nil
+        if needsPolling {
+            guard pollTimer == nil else { return }
+            let interval: TimeInterval = hasRunning ? 1.5 : 5.0
+            let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.reloadIfNeeded(suppressAlerts: false)
+                    self.reconcileActiveSessionsIfNeeded()
+                }
             }
+            RunLoop.main.add(timer, forMode: .common)
+            pollTimer = timer
+        } else if let existing = pollTimer {
+            existing.invalidate()
+            pollTimer = nil
         }
-        RunLoop.main.add(timer, forMode: .common)
-        pollTimer = timer
     }
 
     /// Detects Antigravity "Confirm Undo" / prompt retractions (which roll back `transcript.jsonl`
@@ -881,8 +897,7 @@ final class AntigravityMonitor: ObservableObject {
         }
         let installedData = try? Data(contentsOf: installedScriptURL)
         guard installedData != sourceData else { return }
-        try? sourceData.write(to: installedScriptURL, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installedScriptURL.path)
+        try? SecureFileWriter.writeAtomically(sourceData, to: installedScriptURL, permissions: 0o700)
     }
 
     func installHook() {
@@ -897,14 +912,11 @@ final class AntigravityMonitor: ObservableObject {
             return
         }
 
-        // Copy hook script into stable Application Support path so moving the .app never breaks hooks
+        // Copy hook script into stable Application Support path so moving the .app never breaks hooks (0o700)
         let installedScriptURL = appSupportDir.appendingPathComponent("agy_status_hook.py")
         do {
-            if fm.fileExists(atPath: installedScriptURL.path) {
-                try fm.removeItem(at: installedScriptURL)
-            }
-            try fm.copyItem(at: sourceScript, to: installedScriptURL)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installedScriptURL.path)
+            let sourceData = try Data(contentsOf: sourceScript)
+            try SecureFileWriter.writeAtomically(sourceData, to: installedScriptURL, permissions: 0o700)
         } catch {
             showHookMessage("复制 Hook 脚本失败：\(error.localizedDescription)")
             return
@@ -921,27 +933,29 @@ final class AntigravityMonitor: ObservableObject {
                 root = existingObj
             }
 
-            let scriptPath = installedScriptURL.path
+            let quotedScript = ShellSecurity.posixSingleQuote(installedScriptURL.path)
             let pythonCmd = "/usr/bin/python3"
 
             // Write using Antigravity's native top-level named group schema, preserving all other user hook groups
             let makeDirectEntry: (String) -> [[String: Any]] = { event in
-                [
+                let quotedEvent = ShellSecurity.posixSingleQuote(event)
+                return [
                     [
                         "type": "command",
-                        "command": "\(pythonCmd) '\(scriptPath)' '\(event)'",
+                        "command": "\(pythonCmd) \(quotedScript) \(quotedEvent)",
                         "timeout": 5
                     ]
                 ]
             }
             let makeMatcherEntry: (String) -> [[String: Any]] = { event in
-                [
+                let quotedEvent = ShellSecurity.posixSingleQuote(event)
+                return [
                     [
                         "matcher": "*",
                         "hooks": [
                             [
                                 "type": "command",
-                                "command": "\(pythonCmd) '\(scriptPath)' '\(event)'",
+                                "command": "\(pythonCmd) \(quotedScript) \(quotedEvent)",
                                 "timeout": 5
                             ]
                         ]

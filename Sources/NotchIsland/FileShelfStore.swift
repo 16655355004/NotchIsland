@@ -53,6 +53,7 @@ final class FileShelfStore: ObservableObject {
 
     init() {
         loadSavedItems()
+        Self.cleanupStaleTempArchives()
     }
 
     func addFiles(_ urls: [URL], announce: String? = nil, isFromDownload: Bool = false) {
@@ -205,14 +206,16 @@ final class FileShelfStore: ObservableObject {
         showBanner("正在打包 ZIP…")
 
         Task.detached(priority: .userInitiated) {
+            Self.cleanupStaleTempArchives()
             let fm = FileManager.default
             let formatter = DateFormatter()
-            formatter.dateFormat = "HHmmss"
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
             let stamp = formatter.string(from: Date())
+            let shortID = String(UUID().uuidString.prefix(4))
 
             let baseTmp = fm.temporaryDirectory.appendingPathComponent("NotchIslandArchives", isDirectory: true)
             let stageDir = baseTmp.appendingPathComponent("stage-\(UUID().uuidString)", isDirectory: true)
-            let zipURL = baseTmp.appendingPathComponent("NotchIsland-\(stamp).zip")
+            let zipURL = baseTmp.appendingPathComponent("NotchIsland-\(stamp)-\(shortID).zip")
 
             do {
                 try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
@@ -254,6 +257,24 @@ final class FileShelfStore: ObservableObject {
                     self?.isArchiving = false
                     self?.showBanner("ZIP 打包失败")
                 }
+            }
+        }
+    }
+
+    nonisolated private static func cleanupStaleTempArchives() {
+        let fm = FileManager.default
+        let baseTmp = fm.temporaryDirectory.appendingPathComponent("NotchIslandArchives", isDirectory: true)
+        guard let urls = try? fm.contentsOfDirectory(
+            at: baseTmp,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-24 * 3600)
+        for url in urls {
+            if let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+               let mod = vals.contentModificationDate,
+               mod < cutoff {
+                try? fm.removeItem(at: url)
             }
         }
     }
