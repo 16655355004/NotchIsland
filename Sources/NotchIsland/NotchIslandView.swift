@@ -363,14 +363,17 @@ struct NotchIslandView: View {
         VStack(spacing: 0) {
             TopEarHeaderView(
                 agyMonitor: services.agyMonitor,
-                agyChat: services.agyChat,
+                agyQuota: services.agyQuota,
                 focusTimer: services.focusTimer,
                 updater: services.updater,
                 selectionMonitor: services.selectionMonitor,
                 notchWidth: geo.notchWidth,
                 notchHeight: geo.notchHeight,
-                isExpanded: state.mode == .expanded,
                 isPinned: state.isPinned,
+                onSelectQuota: {
+                    services.agyQuota.pendingOpenQuotaTab = true
+                    onSelectTab(.agy)
+                },
                 onSelectTimer: { onSelectTab(.overview) },
                 onTogglePin: onTogglePin,
                 onQuit: onQuit
@@ -573,27 +576,138 @@ private struct TabSwitcherBar: View {
 // MARK: - Top Ear Header
 private struct TopEarHeaderView: View {
     @ObservedObject var agyMonitor: AntigravityMonitor
-    @ObservedObject var agyChat: AntigravityChatService
+    @ObservedObject var agyQuota: AntigravityQuotaService
     @ObservedObject var focusTimer: FocusTimerManager
     @ObservedObject var updater: AppUpdaterService
     @ObservedObject var selectionMonitor: TextSelectionMonitor
     let notchWidth: CGFloat
     let notchHeight: CGFloat
-    let isExpanded: Bool
     let isPinned: Bool
+    let onSelectQuota: () -> Void
     let onSelectTimer: () -> Void
     let onTogglePin: () -> Void
     let onQuit: () -> Void
 
+    private var primaryFiveHourBucket: AgyQuotaBucket? {
+        if let gemini = agyQuota.groups.first(where: { $0.isGeminiGroup }),
+           let fh = gemini.fiveHourBucket {
+            return fh
+        }
+        return agyQuota.groups.compactMap(\.fiveHourBucket).first
+    }
+
+    private var primaryWeeklyBucket: AgyQuotaBucket? {
+        if let gemini = agyQuota.groups.first(where: { $0.isGeminiGroup }),
+           let wk = gemini.weeklyBucket {
+            return wk
+        }
+        return agyQuota.groups.compactMap(\.weeklyBucket).first
+    }
+
+    private func formatFiveHourReset(_ bucket: AgyQuotaBucket?, now: Date) -> String {
+        guard let bucket else { return "--" }
+        guard let reset = bucket.resetDate, bucket.hasValidResetDate else {
+            return bucket.remainingPercent >= 100 ? "满额" : "--"
+        }
+        let delta = Int(reset.timeIntervalSince(now))
+        if delta <= 0 { return "即将刷新" }
+        let hours = delta / 3_600
+        let mins = (delta % 3_600) / 60
+        if hours > 0 {
+            return mins > 0 ? "\(hours)h\(mins)m" : "\(hours)h"
+        }
+        return "\(max(1, mins))m"
+    }
+
+    private func formatWeeklyReset(_ bucket: AgyQuotaBucket?, now: Date) -> String {
+        guard let bucket else { return "--" }
+        guard let reset = bucket.resetDate, bucket.hasValidResetDate else {
+            return bucket.remainingPercent >= 100 ? "满额" : "--"
+        }
+        let delta = Int(reset.timeIntervalSince(now))
+        if delta <= 0 { return "即将刷新" }
+        let days = delta / 86_400
+        let hours = (delta % 86_400) / 3_600
+        let mins = (delta % 3_600) / 60
+        if days > 0 {
+            return hours > 0 ? "\(days)天\(hours)h" : "\(days)天"
+        }
+        if hours > 0 {
+            return mins > 0 ? "\(hours)h\(mins)m" : "\(hours)h"
+        }
+        return "\(max(1, mins))m"
+    }
+
+    private func bucketColor(_ bucket: AgyQuotaBucket?) -> Color {
+        guard let bucket else { return .white.opacity(0.45) }
+        if bucket.remainingPercent <= 15 { return IslandTheme.red }
+        if bucket.remainingPercent <= 35 { return IslandTheme.amber }
+        return IslandTheme.blue
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 6) {
-                AntigravityPetView(
-                    agyMonitor: agyMonitor,
-                    agyChat: agyChat,
-                    appVersion: updater.currentVersion,
-                    isVisible: isExpanded
-                )
+            HStack(spacing: 5) {
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    let now = context.date
+                    let fh = primaryFiveHourBucket
+                    let wk = primaryWeeklyBucket
+                    let fhText = formatFiveHourReset(fh, now: now)
+                    let wkText = formatWeeklyReset(wk, now: now)
+                    let tooltip = [
+                        fh.map { bucket in
+                            let exact = bucket.exactResetClockText(relativeTo: now).map { "刷新于 \($0)" } ?? bucket.resetCountdownText(relativeTo: now)
+                            return "5h 额度剩余 \(bucket.remainingPercent)% · \(exact)"
+                        },
+                        wk.map { bucket in
+                            let exact = bucket.exactResetClockText(relativeTo: now).map { "刷新于 \($0)" } ?? bucket.resetCountdownText(relativeTo: now)
+                            return "周额度剩余 \(bucket.remainingPercent)% · \(exact)"
+                        }
+                    ].compactMap { $0 }.joined(separator: "\n")
+
+                    Button(action: onSelectQuota) {
+                        HStack(spacing: 5) {
+                            HStack(spacing: 3) {
+                                Circle()
+                                    .fill(bucketColor(fh))
+                                    .frame(width: 4.5, height: 4.5)
+                                Text("5h")
+                                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.46))
+                                Text(fhText)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.86))
+                                    .lineLimit(1)
+                            }
+
+                            Rectangle()
+                                .fill(Color.white.opacity(0.14))
+                                .frame(width: 0.7, height: 9)
+
+                            HStack(spacing: 3) {
+                                Circle()
+                                    .fill(bucketColor(wk))
+                                    .frame(width: 4.5, height: 4.5)
+                                Text("周")
+                                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.46))
+                                Text(wkText)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.86))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(Color.white.opacity(0.065))
+                                .overlay(Capsule().stroke(Color.white.opacity(0.09), lineWidth: 0.5))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(tooltip.isEmpty ? "点击查看模型额度与刷新时间" : tooltip)
+                }
 
                 if focusTimer.isActive {
                     Button(action: onSelectTimer) {

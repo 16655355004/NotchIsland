@@ -1320,9 +1320,9 @@ final class NotchPanelController: NSObject {
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
         if state.activeTab == .agy {
             agyEnv.refreshStatus()
-            if agyEnv.isCliInstalled {
-                agyQuota.refreshIfStale()
-            }
+        }
+        if agyEnv.isCliInstalled {
+            agyQuota.refreshIfStale()
         }
 
         transitionShell(
