@@ -312,14 +312,7 @@ final class AntigravityChatService: ObservableObject {
         args.append(contentsOf: ["-p", prompt])
         process.arguments = args
 
-        var env = ProcessInfo.processInfo.environment
-        let extraPaths = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        env["PATH"] = extraPaths + (env["PATH"].map { ":\($0)" } ?? "")
-        // Ensure clean CLI session without leaking unrelated host env vars
-        env.removeValue(forKey: "ANTIGRAVITY_LS_ADDRESS")
-        env.removeValue(forKey: "ANTIGRAVITY_CSRF_TOKEN")
-        env.removeValue(forKey: "ANTIGRAVITY_CONVERSATION_ID")
-        process.environment = env
+        process.environment = AgyProcessEnvironment.sanitizedEnvironment()
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -329,8 +322,8 @@ final class AntigravityChatService: ObservableObject {
 
         self.activeProcess = process
 
-        let lineBuffer = LockedLineBuffer()
-        let stderrAccumulator = LockedDataBuffer()
+        let lineBuffer = SharedProcessLineBuffer()
+        let stderrAccumulator = SharedProcessDataBuffer(maxBytes: 32_768)
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
@@ -338,7 +331,7 @@ final class AntigravityChatService: ObservableObject {
                 handle.readabilityHandler = nil
                 return
             }
-            let lines = lineBuffer.append(chunk)
+            let lines = lineBuffer.appendAndExtractLines(chunk)
             guard !lines.isEmpty else { return }
             Task { @MainActor [weak self] in
                 for line in lines {
@@ -359,13 +352,13 @@ final class AntigravityChatService: ObservableObject {
         process.terminationHandler = { [weak self] proc in
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
-            let trailing = lineBuffer.flushRemainder()
-            let errString = stderrAccumulator.string()
+            let trailing = lineBuffer.flushRemainingLine()
+            let errString = stderrAccumulator.snapshotString()
 
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                for line in trailing {
-                    self.handleStreamLine(line, userPrompt: prompt)
+                if let trailing, !trailing.isEmpty {
+                    self.handleStreamLine(trailing, userPrompt: prompt)
                 }
                 self.handleProcessExit(status: proc.terminationStatus, stderr: errString, userPrompt: prompt)
             }
@@ -521,54 +514,5 @@ final class AntigravityChatService: ObservableObject {
             timestamp: Date().timeIntervalSince1970
         )
         onChatEventAlert?(alert)
-    }
-}
-
-private final class LockedLineBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var buffer = Data()
-
-    func append(_ data: Data) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        buffer.append(data)
-
-        var lines: [String] = []
-        while let newlineRange = buffer.firstRange(of: Data([0x0A])) {
-            let lineData = buffer.subdata(in: buffer.startIndex..<newlineRange.lowerBound)
-            buffer.removeSubrange(buffer.startIndex..<newlineRange.upperBound)
-            if let str = String(data: lineData, encoding: .utf8) {
-                lines.append(str)
-            }
-        }
-        return lines
-    }
-
-    func flushRemainder() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !buffer.isEmpty else { return [] }
-        let rest = String(data: buffer, encoding: .utf8) ?? ""
-        buffer.removeAll()
-        return rest.isEmpty ? [] : [rest]
-    }
-}
-
-private final class LockedDataBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        defer { lock.unlock() }
-        if data.count < 32_768 {
-            data.append(chunk)
-        }
-    }
-
-    func string() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(data: data, encoding: .utf8) ?? ""
     }
 }

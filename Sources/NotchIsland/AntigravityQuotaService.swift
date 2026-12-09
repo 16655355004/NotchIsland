@@ -770,14 +770,7 @@ final class AntigravityQuotaService: ObservableObject {
         proc.arguments = ["usage", "--json"]
         proc.standardInput = FileHandle.nullDevice
 
-        var env = ProcessInfo.processInfo.environment
-        let extraPaths = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        env["PATH"] = extraPaths + (env["PATH"].map { ":\($0)" } ?? "")
-        // Keep clean CLI session so it always reads the active unified Keychain account cleanly
-        env.removeValue(forKey: "ANTIGRAVITY_LS_ADDRESS")
-        env.removeValue(forKey: "ANTIGRAVITY_CSRF_TOKEN")
-        env.removeValue(forKey: "ANTIGRAVITY_CONVERSATION_ID")
-        proc.environment = env
+        proc.environment = AgyProcessEnvironment.sanitizedEnvironment()
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()

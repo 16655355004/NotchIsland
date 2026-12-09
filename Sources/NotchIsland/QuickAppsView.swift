@@ -195,7 +195,7 @@ struct QuickAppsView: View {
             HStack(spacing: 6) {
                 Text("常用应用 · \(store.apps.count)")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.64))
 
                 Spacer()
 
@@ -206,8 +206,8 @@ struct QuickAppsView: View {
                         }
                     } label: {
                         Text(isEditing ? "完成" : "管理")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isEditing ? IslandTheme.blue : .white.opacity(0.62))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(isEditing ? IslandTheme.blue : .white.opacity(0.68))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(
@@ -222,9 +222,9 @@ struct QuickAppsView: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 10, weight: .bold))
                         Text("添加应用")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                     }
                     .foregroundStyle(.white.opacity(0.9))
                     .padding(.horizontal, 8)
@@ -302,18 +302,18 @@ struct QuickAppsView: View {
             }
             .buttonStyle(.plain)
 
-            if isHovered || isEditing {
+            if isEditing {
                 Button {
                     withAnimation(.easeOut(duration: 0.15)) {
                         store.remove(item)
                     }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(width: 16, height: 16)
-                        .background(Circle().fill(Color.black.opacity(0.75)))
-                        .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.6))
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.black.opacity(0.78)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
                 .offset(x: -4, y: 4)

@@ -85,7 +85,7 @@ final class AgyEnvironmentManager: ObservableObject {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        proc.arguments = ["-lc", Self.officialCliInstallCommand]
+        proc.arguments = ["-c", Self.officialCliInstallCommand]
         proc.standardInput = FileHandle.nullDevice
 
         proc.environment = AgyProcessEnvironment.sanitizedEnvironment()

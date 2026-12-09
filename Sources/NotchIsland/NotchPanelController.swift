@@ -1012,7 +1012,7 @@ final class NotchPanelController: NSObject {
         workspaceObservers = [spaceObs, appObs, wakeObs]
     }
 
-    /// Fluid keyboard UX while expanded: Esc collapses cleanly, Cmd+1...Cmd+5 switches tabs.
+    /// Fluid keyboard UX while expanded: Esc collapses cleanly, Cmd+1...Cmd+6 switches tabs.
     private func setupKeyboardShortcuts() {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let keyCode = event.keyCode
@@ -1031,7 +1031,7 @@ final class NotchPanelController: NSObject {
                     return true
                 }
 
-                // Cmd+1..5 -> instant tab switching
+                // Cmd+1..6 -> instant tab switching
                 if flags == .command, let chars {
                     let allTabs = IslandTab.allCases
                     if let num = Int(chars), num >= 1, num <= allTabs.count {

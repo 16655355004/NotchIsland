@@ -109,23 +109,26 @@ enum ShellSecurity {
             .replacingOccurrences(of: "\n", with: "")
     }
 
-    /// Allows only HTTPS URLs hosted on trusted GitHub release domains.
+    /// Allows only HTTPS URLs hosted on trusted GitHub release domains for this repository.
     static func isTrustedGitHubReleaseURL(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https",
               let host = url.host?.lowercased() else {
             return false
         }
-        let exactAllowed: Set<String> = [
-            "github.com",
-            "api.github.com",
-            "objects.githubusercontent.com",
-            "release-assets.githubusercontent.com",
-            "codeload.github.com"
-        ]
-        if exactAllowed.contains(host) {
-            return true
+        let path = url.path
+        guard !path.contains("..") else { return false }
+
+        if host == "github.com" {
+            let lowerPath = path.lowercased()
+            return lowerPath == "/16655355004/notchisland/releases"
+                || lowerPath.hasPrefix("/16655355004/notchisland/releases/")
         }
-        return host.hasSuffix(".githubusercontent.com")
+
+        let exactAssetHosts: Set<String> = [
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com"
+        ]
+        return exactAssetHosts.contains(host)
     }
 
     /// Allows HTTPS endpoints globally, and HTTP only for loopback (`localhost`, `127.0.0.1`, `::1`).

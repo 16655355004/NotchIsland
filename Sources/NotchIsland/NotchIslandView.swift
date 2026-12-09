@@ -375,8 +375,7 @@ struct NotchIslandView: View {
                     onSelectTab(.agy)
                 },
                 onSelectTimer: { onSelectTab(.overview) },
-                onTogglePin: onTogglePin,
-                onQuit: onQuit
+                onTogglePin: onTogglePin
             )
 
             TabSwitcherBar(
@@ -485,7 +484,7 @@ struct NotchIslandView: View {
     }
 }
 
-// MARK: - 5-Tab Segmented Switcher with Fluid matchedGeometryEffect Highlight
+// MARK: - 6-Tab Segmented Switcher with Fluid matchedGeometryEffect Highlight
 private struct TabSwitcherBar: View {
     let activeTab: IslandTab
     @ObservedObject var fileShelf: FileShelfStore
@@ -514,15 +513,15 @@ private struct TabSwitcherBar: View {
                 }) {
                     HStack(spacing: 4) {
                         Image(systemName: tab.iconName)
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                         Text(tab.rawValue)
                             .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
 
                         if tab == .shelf && !fileShelf.items.isEmpty {
                             Text("\(fileShelf.items.count)")
-                                .font(.system(size: 8.5, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.85))
-                                .padding(.horizontal, 4)
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.88))
+                                .padding(.horizontal, 4.5)
                                 .padding(.vertical, 0.5)
                                 .background(
                                     Capsule()
@@ -535,7 +534,7 @@ private struct TabSwitcherBar: View {
                                 .shadow(color: dot.opacity(0.9), radius: 2.5)
                         }
                     }
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.54))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5.5)
                     .background {
@@ -586,7 +585,6 @@ private struct TopEarHeaderView: View {
     let onSelectQuota: () -> Void
     let onSelectTimer: () -> Void
     let onTogglePin: () -> Void
-    let onQuit: () -> Void
 
     private var primaryFiveHourBucket: AgyQuotaBucket? {
         if let gemini = agyQuota.groups.first(where: { $0.isGeminiGroup }),
@@ -672,28 +670,28 @@ private struct TopEarHeaderView: View {
                                     .fill(bucketColor(fh))
                                     .frame(width: 4.5, height: 4.5)
                                 Text("5h")
-                                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.46))
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.62))
                                 Text(fhText)
-                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.86))
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.90))
                                     .lineLimit(1)
                             }
 
                             Rectangle()
                                 .fill(Color.white.opacity(0.14))
-                                .frame(width: 0.7, height: 9)
+                                .frame(width: 0.7, height: 10)
 
                             HStack(spacing: 3) {
                                 Circle()
                                     .fill(bucketColor(wk))
                                     .frame(width: 4.5, height: 4.5)
                                 Text("周")
-                                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.46))
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.62))
                                 Text(wkText)
-                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.86))
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.90))
                                     .lineLimit(1)
                             }
                         }
@@ -713,15 +711,15 @@ private struct TopEarHeaderView: View {
                     Button(action: onSelectTimer) {
                         HStack(spacing: 3) {
                             Image(systemName: focusTimer.isPaused ? "pause.fill" : "timer")
-                                .font(.system(size: 8.5, weight: .bold))
+                                .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(focusTimer.isPaused ? IslandTheme.amber : IslandTheme.blue)
                             Text(focusTimer.formattedRemaining)
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.88))
+                                .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.90))
                                 .contentTransition(.numericText())
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2.5)
                         .background(Capsule().fill(IslandTheme.blue.opacity(0.14)))
                     }
                     .buttonStyle(.plain)
@@ -738,13 +736,13 @@ private struct TopEarHeaderView: View {
                     Button(action: { updater.downloadAndInstall(release) }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.down.circle.fill")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.system(size: 10, weight: .bold))
                             Text("v\(release.version)")
-                                .font(.system(size: 9, weight: .bold, design: .rounded))
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
                         }
                         .foregroundStyle(IslandTheme.greenBright)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2.5)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
                         .background(
                             Capsule()
                                 .fill(IslandTheme.green.opacity(0.18))
@@ -759,21 +757,21 @@ private struct TopEarHeaderView: View {
                     let needsReauth = selectionMonitor.needsReauthorization && !selectionMonitor.isEnabled
                     let dotColor: Color = selectionMonitor.isEnabled
                         ? IslandTheme.blue
-                        : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.28))
+                        : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.34))
                     HStack(spacing: 3.5) {
                         Circle()
                             .fill(dotColor)
                             .frame(width: 5, height: 5)
                             .shadow(color: (selectionMonitor.isEnabled || needsReauth) ? dotColor.opacity(0.85) : .clear, radius: 2.5)
                         Text(needsReauth ? "划词!" : "划词")
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(
                                 selectionMonitor.isEnabled
-                                    ? .white.opacity(0.92)
-                                    : (needsReauth ? IslandTheme.amber : .white.opacity(0.58))
+                                    ? .white.opacity(0.94)
+                                    : (needsReauth ? IslandTheme.amber : .white.opacity(0.66))
                             )
                     }
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(
                         Capsule()
@@ -804,9 +802,9 @@ private struct TopEarHeaderView: View {
 
                 Button(action: { agyMonitor.soundEnabled.toggle() }) {
                     Image(systemName: agyMonitor.soundEnabled ? "bell.fill" : "bell.slash")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(agyMonitor.soundEnabled ? Color.white.opacity(0.75) : Color.white.opacity(0.35))
-                        .frame(width: 22, height: 22)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(agyMonitor.soundEnabled ? Color.white.opacity(0.80) : Color.white.opacity(0.42))
+                        .frame(width: 24, height: 24)
                         .background(Circle().fill(Color.white.opacity(0.06)))
                 }
                 .buttonStyle(.plain)
@@ -814,9 +812,9 @@ private struct TopEarHeaderView: View {
 
                 Button(action: onTogglePin) {
                     Image(systemName: isPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(isPinned ? Color.white : Color.white.opacity(0.55))
-                        .frame(width: 22, height: 22)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isPinned ? Color.white : Color.white.opacity(0.62))
+                        .frame(width: 24, height: 24)
                         .background(
                             Circle()
                                 .fill(isPinned ? Color.white.opacity(0.20) : Color.white.opacity(0.06))
@@ -824,16 +822,6 @@ private struct TopEarHeaderView: View {
                 }
                 .buttonStyle(.plain)
                 .help(isPinned ? "取消固定（Esc 可随时收起）" : "固定展开")
-
-                Button(action: onQuit) {
-                    Image(systemName: "power")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.55))
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.white.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                .help("退出灵动岛")
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
         }

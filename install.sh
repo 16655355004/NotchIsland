@@ -41,7 +41,7 @@ fi
 
 validate_github_url() {
     local url="$1"
-    if [[ ! "${url}" =~ ^https://(github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com|[^/]+\.githubusercontent\.com)/ ]]; then
+    if [[ "${url}" == *".."* ]] || [[ ! "${url}" =~ ^https://(github\.com/16655355004/NotchIsland/releases/|objects\.githubusercontent\.com/|release-assets\.githubusercontent\.com/) ]]; then
         echo "Error: 拒绝不受信的下载链接：${url}" >&2
         exit 1
     fi

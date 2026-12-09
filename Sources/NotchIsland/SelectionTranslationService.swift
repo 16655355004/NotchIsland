@@ -421,13 +421,7 @@ final class SelectionTranslationService: ObservableObject {
         process.currentDirectoryURL = URL(fileURLWithPath: NSHomeDirectory())
         process.arguments = ["--output-format", "stream-json", "--sandbox", "-p", prompt]
 
-        var env = ProcessInfo.processInfo.environment
-        let extraPaths = "\(NSHomeDirectory())/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        env["PATH"] = extraPaths + (env["PATH"].map { ":\($0)" } ?? "")
-        env.removeValue(forKey: "ANTIGRAVITY_LS_ADDRESS")
-        env.removeValue(forKey: "ANTIGRAVITY_CSRF_TOKEN")
-        env.removeValue(forKey: "ANTIGRAVITY_CONVERSATION_ID")
-        process.environment = env
+        process.environment = AgyProcessEnvironment.sanitizedEnvironment()
 
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
@@ -437,8 +431,8 @@ final class SelectionTranslationService: ObservableObject {
 
         activeProcess = process
 
-        let lineBuffer = TranslationLineBuffer()
-        let errBuffer = TranslationDataBuffer()
+        let lineBuffer = SharedProcessLineBuffer()
+        let errBuffer = SharedProcessDataBuffer(maxBytes: 16_384)
 
         stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
@@ -446,7 +440,7 @@ final class SelectionTranslationService: ObservableObject {
                 handle.readabilityHandler = nil
                 return
             }
-            let lines = lineBuffer.append(chunk)
+            let lines = lineBuffer.appendAndExtractLines(chunk)
             guard !lines.isEmpty else { return }
             Task { @MainActor [weak self] in
                 guard let self, self.currentRequestID == requestID else { return }
@@ -468,13 +462,13 @@ final class SelectionTranslationService: ObservableObject {
         process.terminationHandler = { [weak self] proc in
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
-            let trailing = lineBuffer.flushRemainder()
-            let stderrText = errBuffer.string()
+            let trailing = lineBuffer.flushRemainingLine()
+            let stderrText = errBuffer.snapshotString()
 
             Task { @MainActor [weak self] in
                 guard let self, self.currentRequestID == requestID else { return }
-                for line in trailing {
-                    self.handleStreamLine(line)
+                if let trailing, !trailing.isEmpty {
+                    self.handleStreamLine(trailing)
                 }
                 self.activeProcess = nil
                 self.isTranslating = false
@@ -575,54 +569,5 @@ private extension NSControl {
         case "z": return NSApp.sendAction(Selector(("undo:")), to: nil, from: self)
         default: return false
         }
-    }
-}
-
-private final class TranslationLineBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var buffer = Data()
-
-    func append(_ data: Data) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        buffer.append(data)
-
-        var lines: [String] = []
-        while let newlineRange = buffer.firstRange(of: Data([0x0A])) {
-            let lineData = buffer.subdata(in: buffer.startIndex..<newlineRange.lowerBound)
-            buffer.removeSubrange(buffer.startIndex..<newlineRange.upperBound)
-            if let str = String(data: lineData, encoding: .utf8) {
-                lines.append(str)
-            }
-        }
-        return lines
-    }
-
-    func flushRemainder() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !buffer.isEmpty else { return [] }
-        let rest = String(data: buffer, encoding: .utf8) ?? ""
-        buffer.removeAll()
-        return rest.isEmpty ? [] : [rest]
-    }
-}
-
-private final class TranslationDataBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        lock.lock()
-        defer { lock.unlock() }
-        if data.count < 16_384 {
-            data.append(chunk)
-        }
-    }
-
-    func string() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return String(data: data, encoding: .utf8) ?? ""
     }
 }
