@@ -91,6 +91,7 @@ final class StatusMenuController: NSObject {
         viewModel.captureFrontmostApp()
         services.metrics.refresh()
         services.selectionMonitor.refreshTrustStatus()
+        services.smoothScroll.refreshTrustStatus()
         viewModel.bump()
 
         let now = Date()
@@ -301,6 +302,7 @@ private struct StatusMenuRootView: View {
     @ObservedObject private var updater: AppUpdaterService
     @ObservedObject private var focusTimer: FocusTimerManager
     @ObservedObject private var selectionMonitor: TextSelectionMonitor
+    @ObservedObject private var smoothScroll: SmoothScrollManager
     @ObservedObject private var selectionTranslator: SelectionTranslationService
     @ObservedObject private var selectionAI: SelectionAskAIService
     @ObservedObject private var systemEvents: SystemEventsMonitor
@@ -329,6 +331,7 @@ private struct StatusMenuRootView: View {
         _updater = ObservedObject(wrappedValue: services.updater)
         _focusTimer = ObservedObject(wrappedValue: services.focusTimer)
         _selectionMonitor = ObservedObject(wrappedValue: services.selectionMonitor)
+        _smoothScroll = ObservedObject(wrappedValue: services.smoothScroll)
         _selectionTranslator = ObservedObject(wrappedValue: services.selectionTranslator)
         _selectionAI = ObservedObject(wrappedValue: services.selectionAI)
         _systemEvents = ObservedObject(wrappedValue: services.systemEvents)
@@ -488,6 +491,16 @@ private struct StatusMenuRootView: View {
         }
 
         actionRow(
+            id: "tab-shortcuts",
+            icon: "square.grid.2x2",
+            iconColor: IslandTheme.blue,
+            title: "快捷应用启动"
+        ) {
+            onDismiss()
+            notchController?.openTab(.shortcuts, pin: true)
+        }
+
+        actionRow(
             id: "tab-agy",
             icon: "sparkles",
             iconColor: IslandTheme.gBlue,
@@ -571,6 +584,16 @@ private struct StatusMenuRootView: View {
                 selectionMonitor.toggleExclusion(for: bundleID)
                 viewModel.bump()
             }
+        }
+
+        toggleRow(
+            id: "quick-smooth-scroll-toggle",
+            icon: "computermouse",
+            title: "鼠标丝滑滚动（模拟触控板）",
+            isOn: smoothScroll.isEnabled
+        ) {
+            smoothScroll.toggleWithPermissionCheck()
+            viewModel.bump()
         }
 
         menuDivider
@@ -816,6 +839,60 @@ private struct StatusMenuRootView: View {
     private var prefsPage: some View {
         sectionLabel("交互与显示")
 
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "rectangle.topthird.inset.filled")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(IslandTheme.blue)
+                    .frame(width: 16, alignment: .center)
+                Text("默认打开页面")
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.88))
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+
+            let currentDefaultTab = notchController?.defaultTab ?? .agy
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 4),
+                    GridItem(.flexible(), spacing: 4),
+                    GridItem(.flexible(), spacing: 4)
+                ],
+                spacing: 4
+            ) {
+                ForEach(IslandTab.allCases) { tab in
+                    let isSelected = currentDefaultTab == tab
+                    Button(action: {
+                        notchController?.defaultTab = tab
+                        viewModel.bump()
+                    }) {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(tab.rawValue)
+                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .fill(isSelected ? IslandTheme.blue.opacity(0.32) : Color.white.opacity(0.06))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                        .stroke(isSelected ? IslandTheme.blue.opacity(0.55) : Color.clear, lineWidth: 0.6)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+        }
+        .padding(.vertical, 4)
+
         toggleRow(id: "pref-hotkeys", icon: "command", title: "全局快捷键（⌃⌥Space / ⇧⌥V/N/A）", isOn: hotKeys.isEnabled) {
             hotKeys.isEnabled.toggle()
             viewModel.bump()
@@ -839,6 +916,80 @@ private struct StatusMenuRootView: View {
         toggleRow(id: "pref-fullscreen", icon: "rectangle.inset.filled", title: "全屏应用时暂停悬停展开", isOn: notchController?.pauseHoverInFullscreen ?? true) {
             notchController?.pauseHoverInFullscreen.toggle()
             viewModel.bump()
+        }
+
+        menuDivider
+        sectionLabel("丝滑滚动（模拟触控板）")
+
+        toggleRow(
+            id: "pref-smooth-scroll",
+            icon: "computermouse",
+            title: "启用外接鼠标 120Hz 丝滑滚动",
+            isOn: smoothScroll.isEnabled
+        ) {
+            smoothScroll.toggleWithPermissionCheck()
+            viewModel.bump()
+        }
+
+        HStack(spacing: 4) {
+            Text("滚动手感")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.66))
+                .padding(.leading, 8)
+            Spacer()
+            ForEach(SmoothScrollPreset.allCases) { preset in
+                let isSelected = smoothScroll.preset == preset
+                Button(action: {
+                    smoothScroll.preset = preset
+                    viewModel.bump()
+                }) {
+                    Text(preset.displayName)
+                        .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.58))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(isSelected ? IslandTheme.blue.opacity(0.32) : Color.white.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.trailing, 4)
+
+        toggleRow(
+            id: "pref-smooth-reverse",
+            icon: "arrow.up.arrow.down",
+            title: "独立反转鼠标滚轮方向（不影响触控板）",
+            isOn: smoothScroll.reverseDirection
+        ) {
+            smoothScroll.reverseDirection.toggle()
+            viewModel.bump()
+        }
+
+        toggleRow(
+            id: "pref-smooth-shift-horiz",
+            icon: "arrow.left.arrow.right",
+            title: "Shift + 滚轮横向丝滑滚动",
+            isOn: smoothScroll.shiftHorizontalScroll
+        ) {
+            smoothScroll.shiftHorizontalScroll.toggle()
+            viewModel.bump()
+        }
+
+        if let bundleID = viewModel.frontmostBundleID,
+           let appName = viewModel.frontmostAppName {
+            let excluded = smoothScroll.isExcluded(bundleID: bundleID)
+            toggleRow(
+                id: "pref-smooth-exclude-app",
+                icon: "nosign",
+                title: "在「\(appName)」中禁用丝滑滚动",
+                isOn: excluded
+            ) {
+                smoothScroll.toggleExclusion(for: bundleID)
+                viewModel.bump()
+            }
         }
 
         menuDivider

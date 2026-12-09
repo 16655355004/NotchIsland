@@ -3,6 +3,7 @@ import SwiftUI
 import Combine
 
 enum IslandTab: String, CaseIterable, Identifiable {
+    case shortcuts = "快捷"
     case agy = "AGY"
     case overview = "概览"
     case clipboard = "剪贴板"
@@ -13,6 +14,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .shortcuts: return "square.grid.2x2"
         case .agy: return "sparkles"
         case .overview: return "memorychip"
         case .clipboard: return "doc.on.clipboard"
@@ -48,9 +50,10 @@ final class IslandState: ObservableObject {
     var isExpanded: Bool { mode == .expanded }
     var isShowingToast: Bool { mode == .toast }
 
-    init(geometry: NotchGeometry, liveAnimationStyle: LiveNotchAnimationStyle = .notchHalo) {
+    init(geometry: NotchGeometry, liveAnimationStyle: LiveNotchAnimationStyle = .notchHalo, activeTab: IslandTab = .agy) {
         self.geometry = geometry
         self.liveAnimationStyle = liveAnimationStyle
+        self.activeTab = activeTab
     }
 }
 
@@ -119,11 +122,19 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    var defaultTab: IslandTab {
+        didSet {
+            UserDefaults.standard.set(defaultTab.rawValue, forKey: defaultTabKey)
+            state.activeTab = defaultTab
+        }
+    }
+
     private let liveAnimKey = "com.dwh.NotchIsland.liveNotchAnimationEnabled"
     private let liveAnimStyleKey = "com.dwh.NotchIsland.liveAnimationStyle"
     private let displayModeKey = "com.dwh.NotchIsland.displayPlacementMode"
     private let hoverDelayKey = "com.dwh.NotchIsland.hoverDelayEnabled"
     private let fullscreenPauseKey = "com.dwh.NotchIsland.pauseHoverInFullscreen"
+    private let defaultTabKey = "com.dwh.NotchIsland.defaultTab"
     private var panel: NonActivatingNotchPanel?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -147,6 +158,7 @@ final class NotchPanelController: NSObject {
 
     private var isPreviewingLiveActivity = false
     private var isEditingText = false
+    private var isPresentingModalPanel = false
     private var isDraggingOutFromShelf = false
     private var lastIdleDragChangeCount: Int = NSPasteboard(name: .drag).changeCount
     private var isDraggingExternalFiles = false
@@ -189,10 +201,20 @@ final class NotchPanelController: NSObject {
             self.pauseHoverInFullscreen = UserDefaults.standard.bool(forKey: fullscreenPauseKey)
         }
 
+        let resolvedDefaultTab: IslandTab
+        if let savedTabRaw = UserDefaults.standard.string(forKey: defaultTabKey),
+           let parsedTab = IslandTab(rawValue: savedTabRaw) {
+            resolvedDefaultTab = parsedTab
+        } else {
+            resolvedDefaultTab = .agy
+        }
+        self.defaultTab = resolvedDefaultTab
+
         self.services = services
         self.state = IslandState(
             geometry: NotchGeometry.resolve(mode: displayPlacementMode),
-            liveAnimationStyle: resolvedAnimStyle
+            liveAnimationStyle: resolvedAnimStyle,
+            activeTab: resolvedDefaultTab
         )
         super.init()
 
@@ -329,7 +351,7 @@ final class NotchPanelController: NSObject {
             }
         }
         if state.mode != .expanded {
-            expand()
+            expand(preserveCurrentTab: true)
         }
         if tab != .notes && tab != .agy && tab != .clipboard {
             deactivateKeyboardFocus()
@@ -798,7 +820,7 @@ final class NotchPanelController: NSObject {
             agyMonitor.focusAntigravityApp()
         }
         state.activeTab = .agy
-        expand()
+        expand(preserveCurrentTab: true)
     }
 
     func previewQuotaAlert() {
@@ -898,6 +920,22 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 self.agyChat.stageDraftPrompt(text)
                 self.selectTab(.agy)
+            },
+            onQuickAppLaunched: { [weak self] in
+                guard let self else { return }
+                if !self.state.isPinned {
+                    self.collapse()
+                }
+            },
+            onBeforeQuickAppPicker: { [weak self] in
+                guard let self else { return }
+                self.isPresentingModalPanel = true
+                self.closeDelayWorkItem?.cancel()
+                self.closeDelayWorkItem = nil
+            },
+            onAfterQuickAppPicker: { [weak self] in
+                guard let self else { return }
+                self.isPresentingModalPanel = false
             }
         )
 
@@ -1107,7 +1145,7 @@ final class NotchPanelController: NSObject {
                     state.activeTab = .shelf
                     state.isExternalFileDragTargeted = true
                     if state.mode != .expanded {
-                        expand()
+                        expand(preserveCurrentTab: true)
                     }
                     closeDelayWorkItem?.cancel()
                     closeDelayWorkItem = nil
@@ -1218,6 +1256,7 @@ final class NotchPanelController: NSObject {
         guard closeDelayWorkItem == nil,
               state.mode == .expanded,
               !state.isPinned,
+              !isPresentingModalPanel,
               !isDraggingOutFromShelf,
               !shouldKeepOpenForTextEditing else {
             return
@@ -1227,6 +1266,7 @@ final class NotchPanelController: NSObject {
                 guard let self else { return }
                 self.closeDelayWorkItem = nil
                 if !self.state.isPinned
+                    && !self.isPresentingModalPanel
                     && !self.isDraggingOutFromShelf
                     && !self.shouldKeepOpenForTextEditing
                     && !self.state.geometry.expandedHitRect.contains(NSEvent.mouseLocation) {
@@ -1238,7 +1278,10 @@ final class NotchPanelController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
     }
 
-    private func expand() {
+    private func expand(preserveCurrentTab: Bool = false) {
+        if !preserveCurrentTab {
+            state.activeTab = defaultTab
+        }
         openDelayWorkItem?.cancel()
         openDelayWorkItem = nil
         closeDelayWorkItem?.cancel()
@@ -1273,6 +1316,7 @@ final class NotchPanelController: NSObject {
 
         metricsMonitor.setActive(true)
         services.selectionMonitor.refreshTrustStatus()
+        services.smoothScroll.refreshTrustStatus()
         agyMonitor.setLiveTranscriptActive(state.activeTab == .agy)
         if state.activeTab == .agy {
             agyEnv.refreshStatus()

@@ -105,6 +105,9 @@ struct NotchIslandView: View {
     let onDownloadDismiss: () -> Void
     let onSendToShelf: ([URL]) -> Void
     let onAskAgyFromClipboard: (String) -> Void
+    let onQuickAppLaunched: () -> Void
+    let onBeforeQuickAppPicker: () -> Void
+    let onAfterQuickAppPicker: () -> Void
 
     private var geo: NotchGeometry { state.geometry }
 
@@ -359,15 +362,15 @@ struct NotchIslandView: View {
     private var expandedContent: some View {
         VStack(spacing: 0) {
             TopEarHeaderView(
-                metrics: services.metrics,
                 agyMonitor: services.agyMonitor,
+                agyChat: services.agyChat,
                 focusTimer: services.focusTimer,
                 updater: services.updater,
                 selectionMonitor: services.selectionMonitor,
                 notchWidth: geo.notchWidth,
                 notchHeight: geo.notchHeight,
+                isExpanded: state.mode == .expanded,
                 isPinned: state.isPinned,
-                onSelectAgy: { onSelectTab(.agy) },
                 onSelectTimer: { onSelectTab(.overview) },
                 onTogglePin: onTogglePin,
                 onQuit: onQuit
@@ -417,6 +420,13 @@ struct NotchIslandView: View {
             // Main tab viewport
             Group {
                 switch state.activeTab {
+                case .shortcuts:
+                    QuickAppsView(
+                        store: services.quickApps,
+                        onAppLaunched: onQuickAppLaunched,
+                        onBeforeModal: onBeforeQuickAppPicker,
+                        onAfterModal: onAfterQuickAppPicker
+                    )
                 case .overview:
                     SystemOverviewTabView(
                         metrics: services.metrics,
@@ -562,70 +572,28 @@ private struct TabSwitcherBar: View {
 
 // MARK: - Top Ear Header
 private struct TopEarHeaderView: View {
-    @ObservedObject var metrics: SystemMetricsMonitor
     @ObservedObject var agyMonitor: AntigravityMonitor
+    @ObservedObject var agyChat: AntigravityChatService
     @ObservedObject var focusTimer: FocusTimerManager
     @ObservedObject var updater: AppUpdaterService
     @ObservedObject var selectionMonitor: TextSelectionMonitor
     let notchWidth: CGFloat
     let notchHeight: CGFloat
+    let isExpanded: Bool
     let isPinned: Bool
-    let onSelectAgy: () -> Void
     let onSelectTimer: () -> Void
     let onTogglePin: () -> Void
     let onQuit: () -> Void
 
-    private var pressureColor: Color {
-        IslandTheme.color(for: metrics.snapshot.pressure)
-    }
-
-    private var agyStatusColor: Color {
-        IslandTheme.color(for: agyMonitor.overallState)
-    }
-
     var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 7) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(pressureColor)
-                        .frame(width: 6.5, height: 6.5)
-
-                    Text("MEM \(metrics.snapshot.usagePercent)%")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.88))
-                        .contentTransition(.numericText())
-                }
-
-                Button(action: onSelectAgy) {
-                    HStack(spacing: 3.5) {
-                        Circle()
-                            .fill(agyStatusColor)
-                            .frame(width: 5.5, height: 5.5)
-                            .shadow(color: agyStatusColor.opacity(agyMonitor.isActivelyWorking ? 0.9 : 0), radius: 2.5)
-                        let activeCount = agyMonitor.activeSessionCount
-                        let agyTitle: String = {
-                            if agyMonitor.overallState == .needsApproval {
-                                return activeCount > 1 ? "待确认 · \(activeCount)" : "待确认"
-                            }
-                            return activeCount > 1 ? "AGY · \(activeCount)" : "AGY"
-                        }()
-                        Text(agyTitle)
-                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(agyMonitor.overallState == .needsApproval ? IslandTheme.amber : .white.opacity(0.72))
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule().fill(
-                            agyMonitor.overallState == .needsApproval
-                                ? IslandTheme.amber.opacity(0.16)
-                                : Color.white.opacity(0.07)
-                        )
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("查看 Antigravity 状态、对话与额度")
+            HStack(spacing: 6) {
+                AntigravityPetView(
+                    agyMonitor: agyMonitor,
+                    agyChat: agyChat,
+                    appVersion: updater.currentVersion,
+                    isVisible: isExpanded
+                )
 
                 if focusTimer.isActive {
                     Button(action: onSelectTimer) {

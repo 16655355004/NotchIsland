@@ -7,6 +7,7 @@ final class IslandServices {
     let metrics = SystemMetricsMonitor()
     let clipboard = ClipboardMonitor()
     let fileShelf = FileShelfStore()
+    let quickApps = QuickAppsStore()
     let notes = NotesStore()
     let agyMonitor = AntigravityMonitor()
     let agyChat = AntigravityChatService()
@@ -20,6 +21,7 @@ final class IslandServices {
     let hotKeys = HotKeyManager()
     let launchAtLogin = LaunchAtLoginManager()
     let selectionMonitor: TextSelectionMonitor
+    let smoothScroll = SmoothScrollManager()
     let selectionTranslator = SelectionTranslationService()
     let selectionAI = SelectionAskAIService()
 
@@ -30,6 +32,7 @@ final class IslandServices {
     func stopAll() {
         hotKeys.stop()
         selectionMonitor.stop()
+        smoothScroll.stop()
         selectionTranslator.cancel()
         selectionAI.cancel()
         systemEvents.stop()
