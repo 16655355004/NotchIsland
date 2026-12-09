@@ -119,3 +119,96 @@ extension View {
         modifier(IslandGlassCardModifier(cornerRadius: cornerRadius, tint: tint, borderTint: borderTint))
     }
 }
+
+/// Horizontal ScrollView that translates normal vertical mouse-wheel scrolling into smooth
+/// horizontal scrolling while the pointer hovers over it, so mouse users never need Shift+Scroll.
+struct WheelFriendlyHorizontalScrollView<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            content
+                .background(HorizontalWheelScrollBridge())
+        }
+    }
+}
+
+private struct HorizontalWheelScrollBridge: NSViewRepresentable {
+    func makeNSView(context: Context) -> HorizontalWheelHookView {
+        HorizontalWheelHookView()
+    }
+
+    func updateNSView(_ nsView: HorizontalWheelHookView, context: Context) {}
+}
+
+private final class HorizontalWheelHookView: NSView {
+    nonisolated(unsafe) private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitorIfNeeded()
+        } else {
+            removeMonitor()
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func installMonitorIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self,
+                  let window = self.window,
+                  window.isVisible,
+                  event.window === window,
+                  let scrollView = self.enclosingScrollView,
+                  let docView = scrollView.documentView else {
+                return event
+            }
+
+            let ptInScroll = scrollView.convert(event.locationInWindow, from: nil)
+            guard scrollView.bounds.contains(ptInScroll) else {
+                return event
+            }
+
+            let visibleWidth = scrollView.contentView.bounds.width
+            let maxX = max(0, docView.bounds.width - visibleWidth)
+            guard maxX > 1 else {
+                return event
+            }
+
+            let dx = event.scrollingDeltaX
+            let dy = event.scrollingDeltaY
+            // Only hijack when user is scrolling vertically (typical mouse wheel); let trackpad horizontal swipes pass through.
+            guard abs(dy) > abs(dx), abs(dy) > 0.1 else {
+                return event
+            }
+
+            let multiplier: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 14.0
+            let currentOrigin = scrollView.contentView.bounds.origin
+            let nextX = min(maxX, max(0, currentOrigin.x - dy * multiplier))
+            if abs(nextX - currentOrigin.x) > 0.1 {
+                scrollView.contentView.scroll(to: NSPoint(x: nextX, y: currentOrigin.y))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+}

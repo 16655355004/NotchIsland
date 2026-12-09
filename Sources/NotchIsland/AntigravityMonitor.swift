@@ -49,6 +49,23 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
     let updatedAt: TimeInterval
     let startedAt: TimeInterval
     let waitingBackground: Bool?
+    let source: String?
+    let cwd: String?
+    let thoughtLevel: String?
+    let executionMode: String?
+    let sandboxEnabled: Bool?
+    let contextUsed: Int?
+    let contextSize: Int?
+    let changedFiles: [AgyChangedFile]?
+
+    var isFromAgySpark: Bool {
+        source?.lowercased() == "agyspark" || workspace == "AGYSpark"
+    }
+
+    var contextUsageRatio: Double? {
+        guard let used = contextUsed, let size = contextSize, size > 0 else { return nil }
+        return min(1.0, max(0.0, Double(used) / Double(size)))
+    }
 
     var isWaitingBackground: Bool {
         waitingBackground == true
@@ -123,7 +140,15 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
             invocationCount: invocationCount,
             updatedAt: updatedAt,
             startedAt: startedAt,
-            waitingBackground: newStatus == .running ? waitingBackground : false
+            waitingBackground: newStatus == .running ? waitingBackground : false,
+            source: source,
+            cwd: cwd,
+            thoughtLevel: thoughtLevel,
+            executionMode: executionMode,
+            sandboxEnabled: sandboxEnabled,
+            contextUsed: contextUsed,
+            contextSize: contextSize,
+            changedFiles: changedFiles
         )
     }
 }
@@ -143,7 +168,7 @@ struct AgyTranscriptEntry: Identifiable, Equatable {
     let timeLabel: String
 }
 
-struct AgyChangedFile: Identifiable, Equatable, Sendable {
+struct AgyChangedFile: Codable, Identifiable, Equatable, Sendable {
     let path: String
     let editCount: Int
     let isCreated: Bool
@@ -480,6 +505,27 @@ final class AntigravityMonitor: ObservableObject {
         sessions[idx] = current.withStatus(.canceled, focus: "任务已撤回")
     }
 
+    func focusSession(_ session: AgySessionStatus?) {
+        if let session, session.isFromAgySpark {
+            var components = URLComponents()
+            components.scheme = "agyspark"
+            components.host = "open"
+            var items: [URLQueryItem] = []
+            if !session.id.isEmpty, session.id != "default" {
+                items.append(URLQueryItem(name: "session", value: session.id))
+            }
+            if !session.workspace.isEmpty, session.workspace != "AGYSpark",
+               FileManager.default.fileExists(atPath: session.workspace) {
+                items.append(URLQueryItem(name: "cwd", value: session.workspace))
+            }
+            components.queryItems = items.isEmpty ? nil : items
+            if let url = components.url, AntigravityChatService.openAgySparkURL(url) {
+                return
+            }
+        }
+        focusAntigravityApp()
+    }
+
     func focusAntigravityApp() {
         let candidates = ["Antigravity", "Google Antigravity"]
         for app in NSWorkspace.shared.runningApplications {
@@ -488,6 +534,9 @@ final class AntigravityMonitor: ObservableObject {
                 app.activate(options: [.activateAllWindows])
                 return
             }
+        }
+        if let sparkApp = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.dwh.AGYSpark" }) {
+            sparkApp.activate(options: [.activateAllWindows])
         }
     }
 

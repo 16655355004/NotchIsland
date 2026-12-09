@@ -392,14 +392,31 @@ final class NotchPanelController: NSObject {
         panel?.allowKeyWindow = true
         NSApp.activate(ignoringOtherApps: true)
         panel?.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isEditingText, self.state.mode == .expanded else { return }
+            self.panel?.makeKeyAndOrderFront(nil)
+            if let tv = self.panel?.firstResponder as? NSTextView {
+                tv.updateInsertionPointStateAndRestartTimer(true)
+                tv.needsDisplay = true
+            }
+        }
     }
 
     func deactivateKeyboardFocus() {
         isEditingText = false
         panel?.allowKeyWindow = false
         if panel?.isKeyWindow == true {
+            panel?.makeFirstResponder(nil)
             panel?.resignKey()
         }
+    }
+
+    /// Only block hover-collapse while the user actually has unsent text or active IME composition in a focused editor.
+    private var shouldKeepOpenForTextEditing: Bool {
+        guard isEditingText else { return false }
+        guard let panel, panel.isKeyWindow else { return false }
+        guard let tv = panel.firstResponder as? NSTextView else { return false }
+        return !tv.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || tv.hasMarkedText()
     }
 
     func setDraggingOutFromShelf(_ dragging: Bool) {
@@ -861,8 +878,7 @@ final class NotchPanelController: NSObject {
             onQuit: { [weak self] in self?.onQuitRequested?() },
             onTextEditingActivated: { [weak self] in self?.activateKeyboardFocus() },
             onTextEditingEnded: { [weak self] in
-                guard let self else { return }
-                self.isEditingText = false
+                self?.deactivateKeyboardFocus()
             },
             onShelfDragOutStateChanged: { [weak self] dragging in
                 self?.setDraggingOutFromShelf(dragging)
@@ -1141,8 +1157,13 @@ final class NotchPanelController: NSObject {
                     closeDelayWorkItem?.cancel()
                     closeDelayWorkItem = nil
                 }
-            } else if !state.isPinned && !isDraggingOutFromShelf && !isEditingText {
-                scheduleCollapse()
+            } else if !state.isPinned && !isDraggingOutFromShelf {
+                if !shouldKeepOpenForTextEditing {
+                    if isEditingText {
+                        deactivateKeyboardFocus()
+                    }
+                    scheduleCollapse()
+                }
             }
 
         case .toast:
@@ -1198,7 +1219,7 @@ final class NotchPanelController: NSObject {
               state.mode == .expanded,
               !state.isPinned,
               !isDraggingOutFromShelf,
-              !isEditingText else {
+              !shouldKeepOpenForTextEditing else {
             return
         }
         let work = DispatchWorkItem { [weak self] in
@@ -1207,7 +1228,7 @@ final class NotchPanelController: NSObject {
                 self.closeDelayWorkItem = nil
                 if !self.state.isPinned
                     && !self.isDraggingOutFromShelf
-                    && !self.isEditingText
+                    && !self.shouldKeepOpenForTextEditing
                     && !self.state.geometry.expandedHitRect.contains(NSEvent.mouseLocation) {
                     self.collapse()
                 }

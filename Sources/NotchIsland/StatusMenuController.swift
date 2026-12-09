@@ -302,6 +302,7 @@ private struct StatusMenuRootView: View {
     @ObservedObject private var focusTimer: FocusTimerManager
     @ObservedObject private var selectionMonitor: TextSelectionMonitor
     @ObservedObject private var selectionTranslator: SelectionTranslationService
+    @ObservedObject private var selectionAI: SelectionAskAIService
     @ObservedObject private var systemEvents: SystemEventsMonitor
     @ObservedObject private var downloadsMonitor: DownloadsMonitor
     @ObservedObject private var agyQuota: AntigravityQuotaService
@@ -329,6 +330,7 @@ private struct StatusMenuRootView: View {
         _focusTimer = ObservedObject(wrappedValue: services.focusTimer)
         _selectionMonitor = ObservedObject(wrappedValue: services.selectionMonitor)
         _selectionTranslator = ObservedObject(wrappedValue: services.selectionTranslator)
+        _selectionAI = ObservedObject(wrappedValue: services.selectionAI)
         _systemEvents = ObservedObject(wrappedValue: services.systemEvents)
         _downloadsMonitor = ObservedObject(wrappedValue: services.downloadsMonitor)
         _agyQuota = ObservedObject(wrappedValue: services.agyQuota)
@@ -549,7 +551,7 @@ private struct StatusMenuRootView: View {
         toggleRow(
             id: "quick-selection-toggle",
             icon: "character.cursor.ibeam",
-            title: "划词助手（复制 / 翻译 / 问 Gemini）",
+            title: "划词助手（复制 / 翻译 / AI）",
             isOn: selectionMonitor.isEnabled
         ) {
             selectionMonitor.toggleWithPrivacyConsent()
@@ -679,6 +681,60 @@ private struct StatusMenuRootView: View {
         ) {
             onDismiss()
             selectionTranslator.presentYoudaoConfigDialog()
+        }
+
+        menuDivider
+        sectionLabel("AI 模型（OpenAI 格式）")
+
+        ForEach(selectionAI.config.profiles) { profile in
+            checkRow(
+                id: "ai-profile-\(profile.id)",
+                icon: profile.hasAPIKey ? "sparkles" : "key",
+                title: "\(profile.name) · \(profile.model)\(profile.hasAPIKey ? "" : "（待填密钥）")",
+                checked: selectionAI.activeProfile.id == profile.id
+            ) {
+                selectionAI.selectProfile(id: profile.id)
+                viewModel.bump()
+            }
+        }
+
+        HStack(spacing: 4) {
+            Text("思考强度")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.66))
+                .padding(.leading, 8)
+            Spacer()
+            ForEach(AIReasoningEffort.allCases) { level in
+                let isSelected = selectionAI.activeProfile.reasoningEffort == level
+                Button(action: {
+                    selectionAI.updateActiveReasoningEffort(level)
+                    viewModel.bump()
+                }) {
+                    Text(level.displayName)
+                        .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? .white : .white.opacity(0.58))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule().fill(isSelected ? IslandTheme.blue.opacity(0.32) : Color.white.opacity(0.06))
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.trailing, 4)
+
+        actionRow(
+            id: "ai-config-window",
+            icon: "slider.horizontal.3",
+            iconColor: selectionAI.hasActiveAPIKey ? IslandTheme.green : IslandTheme.amber,
+            title: selectionAI.hasActiveAPIKey
+                ? "管理模型、接口与密钥（已配置 ✓）"
+                : "添加模型与填写 API 密钥…"
+        ) {
+            onDismiss()
+            selectionAI.presentConfigWindow()
         }
     }
 

@@ -2,17 +2,27 @@ import AppKit
 import Combine
 import SwiftUI
 
+enum SelectionDropdownMode: Equatable {
+    case none
+    case translation
+    case askAI
+}
+
 @MainActor
 final class SelectionPopupState: ObservableObject {
     @Published var selection: CapturedTextSelection?
-    @Published var isShowingTranslation: Bool = false
+    @Published var dropdownMode: SelectionDropdownMode = .none
     @Published var feedbackMessage: String?
     @Published var feedbackIsPositive: Bool = true
     @Published var copiedTranslation: Bool = false
+    @Published var copiedAIAnswer: Bool = false
+
+    var isShowingTranslation: Bool { dropdownMode == .translation }
+    var isShowingAskAI: Bool { dropdownMode == .askAI }
 }
 
-/// Non-activating floating panel hosting the dark-glass selection capsule (`复制 / 翻译 / 问 Gemini / 存便签`)
-/// and optional inline streaming translation card.
+/// Non-activating floating panel hosting the dark-glass selection capsule (`复制 / 翻译 / 问 AI / 存便签`)
+/// and inline streaming translation or OpenAI-compatible AI reply dropdown card.
 @MainActor
 final class SelectionPopupController {
     private let state = SelectionPopupState()
@@ -29,10 +39,12 @@ final class SelectionPopupController {
     private let shadowPadTop: CGFloat = 14
     private let shadowPadBottom: CGFloat = 24
 
-    private var capsuleWidth: CGFloat { 290 + shadowPadX * 2 }
+    private var capsuleWidth: CGFloat { 252 + shadowPadX * 2 }
     private var capsuleHeight: CGFloat { 34 + shadowPadTop + shadowPadBottom }
-    private var expandedWidth: CGFloat { 336 + shadowPadX * 2 }
-    private var expandedHeight: CGFloat { 220 + shadowPadTop + shadowPadBottom }
+    private var translationWidth: CGFloat { 336 + shadowPadX * 2 }
+    private var translationHeight: CGFloat { 220 + shadowPadTop + shadowPadBottom }
+    private var askAIWidth: CGFloat { 372 + shadowPadX * 2 }
+    private var askAIHeight: CGFloat { 276 + shadowPadTop + shadowPadBottom }
 
     init(services: IslandServices, notchController: NotchPanelController) {
         self.services = services
@@ -60,14 +72,16 @@ final class SelectionPopupController {
         dismissTask?.cancel()
         dismissTask = nil
         services.selectionTranslator.reset()
+        services.selectionAI.reset()
 
         state.selection = captured
-        state.isShowingTranslation = false
+        state.dropdownMode = .none
         state.feedbackMessage = nil
         state.copiedTranslation = false
+        state.copiedAIAnswer = false
 
         ensurePanel()
-        positionPanel(near: captured.anchorPoint, expanded: false)
+        positionPanel(near: captured.anchorPoint, mode: .none)
         panel?.alphaValue = 0
         panel?.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
@@ -82,12 +96,13 @@ final class SelectionPopupController {
         dismissTask?.cancel()
         dismissTask = nil
         services.selectionTranslator.cancel()
+        services.selectionAI.cancel()
         removeEscMonitor()
 
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
         state.selection = nil
-        state.isShowingTranslation = false
+        state.dropdownMode = .none
         state.feedbackMessage = nil
     }
 
@@ -118,12 +133,16 @@ final class SelectionPopupController {
         let rootView = SelectionCapsuleRootView(
             state: state,
             translator: services.selectionTranslator,
+            askAI: services.selectionAI,
             onCopy: { [weak self] in self?.handleCopy() },
             onTranslate: { [weak self] in self?.handleTranslate() },
-            onAskGemini: { [weak self] in self?.handleAskGemini() },
+            onAskAI: { [weak self] in self?.handleAskAI() },
             onSaveNote: { [weak self] in self?.handleSaveNote() },
             onCopyTranslation: { [weak self] in self?.handleCopyTranslation() },
+            onCopyAIAnswer: { [weak self] in self?.handleCopyAIAnswer() },
+            onSelectAIProfile: { [weak self] profileID in self?.handleSelectAIProfile(profileID) },
             onConfigureYoudao: { [weak self] in self?.handleConfigureYoudao() },
+            onConfigureAI: { [weak self] in self?.handleConfigureAI() },
             onDismiss: { [weak self] in self?.dismiss() }
         )
 
@@ -136,10 +155,22 @@ final class SelectionPopupController {
         self.panel = p
     }
 
-    private func positionPanel(near anchor: NSPoint, expanded: Bool) {
+    private func positionPanel(near anchor: NSPoint, mode: SelectionDropdownMode) {
         guard let panel else { return }
-        let width = expanded ? expandedWidth : capsuleWidth
-        let height = expanded ? expandedHeight : capsuleHeight
+        let width: CGFloat
+        let height: CGFloat
+        switch mode {
+        case .none:
+            width = capsuleWidth
+            height = capsuleHeight
+        case .translation:
+            width = translationWidth
+            height = translationHeight
+        case .askAI:
+            width = askAIWidth
+            height = askAIHeight
+        }
+        let expanded = (mode != .none)
 
         let screen = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -177,20 +208,61 @@ final class SelectionPopupController {
 
     private func handleTranslate() {
         guard let selection = state.selection else { return }
-        if state.isShowingTranslation {
+        services.selectionAI.cancel()
+        if state.dropdownMode == .translation {
             services.selectionTranslator.translate(selection.text)
             return
         }
-        state.isShowingTranslation = true
+        state.dropdownMode = .translation
         state.copiedTranslation = false
-        positionPanel(near: selection.anchorPoint, expanded: true)
+        positionPanel(near: selection.anchorPoint, mode: .translation)
         services.selectionTranslator.translate(selection.text)
     }
 
-    private func handleAskGemini() {
-        guard let text = state.selection?.text, !text.isEmpty else { return }
-        dismiss()
-        notchController?.askGeminiFromSelection(text)
+    private func handleAskAI() {
+        guard let selection = state.selection else { return }
+        services.selectionTranslator.cancel()
+        if state.dropdownMode == .askAI {
+            services.selectionAI.ask(selection.text)
+            return
+        }
+        state.dropdownMode = .askAI
+        state.copiedAIAnswer = false
+        positionPanel(near: selection.anchorPoint, mode: .askAI)
+        services.selectionAI.ask(selection.text)
+    }
+
+    private func handleSelectAIProfile(_ profileID: String) {
+        services.selectionAI.selectProfile(id: profileID)
+        if let text = state.selection?.text, state.dropdownMode == .askAI {
+            state.copiedAIAnswer = false
+            services.selectionAI.ask(text)
+        }
+    }
+
+    private func handleCopyAIAnswer() {
+        let result = services.selectionAI.answerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !result.isEmpty else { return }
+        services.clipboard.copyPlainText(result)
+        state.copiedAIAnswer = true
+        dismissTask?.cancel()
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            self?.dismiss()
+        }
+    }
+
+    private func handleConfigureAI() {
+        let captured = state.selection
+        services.selectionAI.presentConfigWindow { [weak self] in
+            guard let self, let captured else { return }
+            self.show(for: captured)
+            self.state.dropdownMode = .askAI
+            self.state.copiedAIAnswer = false
+            self.positionPanel(near: captured.anchorPoint, mode: .askAI)
+            self.services.selectionAI.ask(captured.text)
+        }
     }
 
     private func handleSaveNote() {
@@ -217,9 +289,9 @@ final class SelectionPopupController {
         let saved = services.selectionTranslator.presentYoudaoConfigDialog()
         guard saved, let captured else { return }
         show(for: captured)
-        state.isShowingTranslation = true
+        state.dropdownMode = .translation
         state.copiedTranslation = false
-        positionPanel(near: captured.anchorPoint, expanded: true)
+        positionPanel(near: captured.anchorPoint, mode: .translation)
         services.selectionTranslator.translate(captured.text)
     }
 
@@ -255,24 +327,33 @@ final class SelectionPopupController {
     }
 }
 
-// MARK: - Floating Dark-Glass Selection Capsule & Inline Translation Card
+// MARK: - Floating Dark-Glass Selection Capsule & Inline Translation / Ask AI Dropdown Card
 private struct SelectionCapsuleRootView: View {
     @ObservedObject var state: SelectionPopupState
     @ObservedObject var translator: SelectionTranslationService
+    @ObservedObject var askAI: SelectionAskAIService
 
     let onCopy: () -> Void
     let onTranslate: () -> Void
-    let onAskGemini: () -> Void
+    let onAskAI: () -> Void
     let onSaveNote: () -> Void
     let onCopyTranslation: () -> Void
+    let onCopyAIAnswer: () -> Void
+    let onSelectAIProfile: (String) -> Void
     let onConfigureYoudao: () -> Void
+    let onConfigureAI: () -> Void
     let onDismiss: () -> Void
+
+    @State private var showAIReasoning: Bool = false
 
     var body: some View {
         VStack(spacing: 6) {
             capsuleBar
             if state.isShowingTranslation {
                 translationCard
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            } else if state.isShowingAskAI {
+                askAICard
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             }
         }
@@ -316,10 +397,11 @@ private struct SelectionCapsuleRootView: View {
 
                 SelectionActionButton(
                     icon: "sparkles",
-                    title: "问 Gemini",
+                    title: "AI",
                     accent: IslandTheme.blue,
+                    isActive: state.isShowingAskAI,
                     isProminent: true,
-                    action: onAskGemini
+                    action: onAskAI
                 )
 
                 capsuleDivider
@@ -496,6 +578,180 @@ private struct SelectionCapsuleRootView: View {
                         .stroke(IslandTheme.specularStroke(topOpacity: 0.20, bottomOpacity: 0.07), lineWidth: 0.75)
                 )
                 .shadow(color: Color.black.opacity(0.42), radius: 11, x: 0, y: 5)
+        )
+    }
+
+    private var askAICard: some View {
+        let profile = askAI.activeProfile
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(IslandTheme.blue)
+
+                Menu {
+                    ForEach(askAI.config.profiles) { p in
+                        Button(action: { onSelectAIProfile(p.id) }) {
+                            Text("\(p.id == profile.id ? "✓ " : "")\(p.name) · \(p.model)")
+                        }
+                    }
+                    Divider()
+                    Button("配置模型与密钥…") {
+                        onConfigureAI()
+                    }
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Text(profile.name)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.92))
+                            .lineLimit(1)
+                        if profile.reasoningEffort != .off {
+                            Text(profile.reasoningEffort.displayName)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundColor(Color(red: 0.36, green: 0.76, blue: 1.0))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 0.5)
+                                .background(Capsule().fill(IslandTheme.blue.opacity(0.18)))
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.55))
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+
+                if askAI.isStreaming {
+                    ProgressView()
+                        .scaleEffect(0.45)
+                        .frame(width: 12, height: 12)
+                }
+
+                Spacer()
+
+                if !askAI.answerText.isEmpty && !askAI.isStreaming {
+                    Button(action: onCopyAIAnswer) {
+                        HStack(spacing: 3) {
+                            Image(systemName: state.copiedAIAnswer ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(state.copiedAIAnswer ? "已复制" : "复制")
+                                .font(.system(size: 9.5, weight: .medium))
+                        }
+                        .foregroundStyle(state.copiedAIAnswer ? IslandTheme.greenBright : IslandTheme.blue)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button(action: onConfigureAI) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.60))
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.white.opacity(0.07)))
+                }
+                .buttonStyle(.plain)
+                .help("配置 OpenAI 模型、密钥与强度")
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.50))
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color.white.opacity(0.07)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView(.vertical, showsIndicators: true) {
+                if let err = askAI.errorMessage {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(askAI.needsAPIKey ? IslandTheme.amber : IslandTheme.red)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Button(action: onConfigureAI) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "key.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("配置模型与密钥")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule(style: .continuous).fill(IslandTheme.blue))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else if askAI.answerText.isEmpty && askAI.reasoningText.isEmpty && askAI.isStreaming {
+                    Text("正在向 \(profile.name)（\(profile.model)）提问…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.50))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !askAI.reasoningText.isEmpty {
+                            Button(action: { showAIReasoning.toggle() }) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: showAIReasoning ? "chevron.down" : "chevron.right")
+                                        .font(.system(size: 8, weight: .bold))
+                                    Text("思考过程")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.white.opacity(0.55))
+                            }
+                            .buttonStyle(.plain)
+
+                            if showAIReasoning {
+                                Text(askAI.reasoningText)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.white.opacity(0.52))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(6)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(Color.white.opacity(0.04))
+                                    )
+                            }
+                        }
+
+                        if !askAI.answerText.isEmpty {
+                            MarkdownRichContentView(text: askAI.answerText, fontSize: 11.5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 188)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.08, green: 0.085, blue: 0.115).opacity(0.97),
+                            Color(red: 0.04, green: 0.045, blue: 0.070).opacity(0.98)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(IslandTheme.specularStroke(tint: IslandTheme.blue, topOpacity: 0.28, bottomOpacity: 0.08), lineWidth: 0.75)
+                )
+                .shadow(color: Color.black.opacity(0.44), radius: 11, x: 0, y: 5)
         )
     }
 }

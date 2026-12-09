@@ -15,13 +15,13 @@ struct MacChatInputField: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = FocusForwardingScrollView()
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
         scrollView.borderType = .noBorder
 
-        let tv = ChatComposerTextView()
+        let tv = ChatComposerTextView(frame: NSRect(x: 0, y: 0, width: 240, height: 30))
         tv.delegate = context.coordinator
         tv.onMouseDownActivate = onEditingActivated
         tv.onSubmit = onSubmit
@@ -43,11 +43,13 @@ struct MacChatInputField: NSViewRepresentable {
             .foregroundColor: NSColor.white
         ]
         tv.textContainerInset = NSSize(width: 4, height: 6)
+        tv.minSize = NSSize(width: 0, height: 30)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.autoresizingMask = [.width]
         tv.textContainer?.widthTracksTextView = true
-        tv.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.containerSize = NSSize(width: 240, height: CGFloat.greatestFiniteMagnitude)
         tv.string = text
         tv.isEditable = !isDisabled
 
@@ -93,14 +95,58 @@ struct MacChatInputField: NSViewRepresentable {
     }
 }
 
+private final class FocusForwardingScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        if let tv = documentView as? ChatComposerTextView {
+            let targetSize = contentSize
+            if targetSize.width > 0 && targetSize.height > 0 {
+                tv.minSize = targetSize
+                if tv.frame.width != targetSize.width || tv.frame.height < targetSize.height {
+                    tv.frame.size = NSSize(width: targetSize.width, height: max(tv.frame.height, targetSize.height))
+                }
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let tv = documentView as? ChatComposerTextView, tv.isEditable {
+            tv.activateAndFocusFromClick()
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 final class ChatComposerTextView: NSTextView {
     var onMouseDownActivate: (() -> Void)?
     var onSubmit: (() -> Void)?
     var placeholderString: String = ""
 
-    override func mouseDown(with event: NSEvent) {
+    override var acceptsFirstResponder: Bool { isEditable }
+
+    func activateAndFocusFromClick() {
+        guard isEditable else { return }
         onMouseDownActivate?()
-        window?.makeFirstResponder(self)
+        focusAndShowCursor()
+        DispatchQueue.main.async { [weak self] in
+            self?.focusAndShowCursor()
+        }
+    }
+
+    private func focusAndShowCursor() {
+        guard isEditable, let win = window else { return }
+        if !win.isKeyWindow {
+            win.makeKeyAndOrderFront(nil)
+        }
+        if win.firstResponder !== self {
+            win.makeFirstResponder(self)
+        }
+        updateInsertionPointStateAndRestartTimer(true)
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        activateAndFocusFromClick()
         super.mouseDown(with: event)
     }
 
@@ -152,11 +198,10 @@ final class ChatComposerTextView: NSTextView {
     }
 }
 
-// MARK: - Main Antigravity Hub View (Default: Live Desktop Session Viewer + Safe CLI Quick Chat)
+// MARK: - Main Antigravity Hub View (Live Desktop Session Viewer + Model Quota)
 struct AntigravityHubView: View {
     enum SubMode: String, CaseIterable {
         case sessions = "实时会话"
-        case quickChat = "快捷对话"
         case quota = "模型额度"
     }
 
@@ -173,6 +218,7 @@ struct AntigravityHubView: View {
     @State private var isThinkingExpanded: Bool = false
     @State private var isTaskLogCollapsed: Bool = false
     @State private var isConfirmingCliInstall: Bool = false
+    @State private var showSlashPalette: Bool = false
     @AppStorage("com.dwh.NotchIsland.agyStepsCollapsed") private var isStepsSidebarCollapsed: Bool = false
     @Namespace private var subModeNamespace
 
@@ -187,8 +233,6 @@ struct AntigravityHubView: View {
             switch subMode {
             case .sessions:
                 liveSessionViewer
-            case .quickChat:
-                quickChatSection
             case .quota:
                 quotaOverviewSection
             }
@@ -225,16 +269,8 @@ struct AntigravityHubView: View {
 
     private func consumePendingDraftIfNeeded() {
         if let staged = chat.pendingDraftPrompt, !staged.isEmpty {
-            let shouldAutoSend = chat.shouldAutoSendPendingPrompt
-            subMode = .quickChat
             chat.pendingDraftPrompt = nil
             chat.shouldAutoSendPendingPrompt = false
-            if shouldAutoSend && chat.isCliAvailable && !chat.isStreaming {
-                draftPrompt = ""
-                chat.sendPrompt(staged)
-            } else {
-                draftPrompt = staged
-            }
         }
     }
 
@@ -458,6 +494,12 @@ struct AntigravityHubView: View {
     }
 
     // MARK: - Top Sub-Mode Switcher
+    private var headerActiveBrand: AIBrand {
+        let modelName = monitor.activeTranscript?.latestModel
+            ?? monitor.displayedSession?.model
+        return AIBrand.resolve(modelName: modelName)
+    }
+
     private var subModeHeaderBar: some View {
         HStack(spacing: 6) {
             HStack(spacing: 3) {
@@ -467,18 +509,24 @@ struct AntigravityHubView: View {
                         withAnimation(IslandMotion.tabSwitch) {
                             subMode = mode
                         }
-                        if mode != .quickChat {
-                            onEditingEnded()
-                        }
+                        onEditingEnded()
                         if mode == .sessions {
                             monitor.refreshSelectedTranscript(force: true)
                         } else if mode == .quota {
                             quota.refreshIfStale()
                         }
                     }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: iconForSubMode(mode))
-                                .font(.system(size: 9.5, weight: .semibold))
+                        HStack(spacing: 4.5) {
+                            if mode == .sessions, let aiLogo = BrandLogoLoader.logo(for: headerActiveBrand) {
+                                Image(nsImage: aiLogo)
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .scaledToFit()
+                                    .frame(width: 11.5, height: 11.5)
+                            } else {
+                                Image(systemName: iconForSubMode(mode))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
                             Text(mode.rawValue)
                                 .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                             if mode == .quota, let pct = quota.headlineRemainingPercent {
@@ -560,11 +608,11 @@ struct AntigravityHubView: View {
                         .help(isStepsSidebarCollapsed ? "展开左侧步骤清单栏" : "收起左侧步骤栏，扩大右侧对话阅读区")
                     }
 
-                    Button(action: { monitor.focusAntigravityApp() }) {
+                    Button(action: { monitor.focusSession(monitor.displayedSession) }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.up.forward.app")
                                 .font(.system(size: 9, weight: .semibold))
-                            Text("切回窗口")
+                            Text(monitor.displayedSession?.isFromAgySpark == true ? "切回 AGYSpark" : "切回窗口")
                                 .font(.system(size: 9.5, weight: .medium))
                         }
                         .foregroundStyle(.white.opacity(0.82))
@@ -573,55 +621,6 @@ struct AntigravityHubView: View {
                         .background(Capsule().fill(Color.white.opacity(0.10)))
                     }
                     .buttonStyle(.plain)
-                }
-            } else if subMode == .quickChat {
-                HStack(spacing: 5) {
-                    Menu {
-                        if !chat.recentWorkspaces.isEmpty {
-                            Section("最近工作目录") {
-                                ForEach(chat.recentWorkspaces, id: \.self) { url in
-                                    Button(action: { chat.selectWorkingDirectory(url) }) {
-                                        let isCurrent = url.standardizedFileURL == chat.workingDirectory.standardizedFileURL
-                                        Text((isCurrent ? "✓ " : "") + url.lastPathComponent)
-                                    }
-                                }
-                            }
-                            Divider()
-                        }
-                        Button("选择其他文件夹…") {
-                            chat.pickWorkingDirectory()
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 8.5))
-                            Text(chat.workspaceDisplayName)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 7.5, weight: .semibold))
-                                .opacity(0.6)
-                        }
-                        .foregroundStyle(.white.opacity(0.72))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("当前工作目录：\(chat.workingDirectory.path)")
-
-                    if !chat.messages.isEmpty {
-                        Button(action: { chat.newConversation() }) {
-                            Text("新对话")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.72))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.white.opacity(0.09)))
-                        }
-                        .buttonStyle(.plain)
-                    }
                 }
             } else {
                 TimelineView(.periodic(from: .now, by: 15.0)) { ctx in
@@ -898,7 +897,7 @@ struct AntigravityHubView: View {
                                         }
                                     }
 
-                                    ScrollView(.horizontal, showsIndicators: false) {
+                                    WheelFriendlyHorizontalScrollView {
                                         HStack(spacing: 4) {
                                             ForEach(monitor.sessions.prefix(6)) { item in
                                                 let selected = item.id == session.id
@@ -1236,7 +1235,17 @@ struct AntigravityHubView: View {
                 }
 
                 // Current-Turn Changed Files Strip (click to open, Option-click to reveal in Finder)
-                if let files = transcript?.changedFiles, !files.isEmpty {
+                let mergedChangedFiles: [AgyChangedFile] = {
+                    if let tFiles = transcript?.changedFiles, !tFiles.isEmpty {
+                        return tFiles
+                    }
+                    if let sFiles = session.changedFiles, !sFiles.isEmpty {
+                        return sFiles
+                    }
+                    return []
+                }()
+                if !mergedChangedFiles.isEmpty {
+                    let files = mergedChangedFiles
                     HStack(spacing: 5) {
                         HStack(spacing: 3) {
                             Image(systemName: "doc.badge.gearshape")
@@ -1247,7 +1256,7 @@ struct AntigravityHubView: View {
                                 .foregroundStyle(.white.opacity(0.68))
                         }
 
-                        ScrollView(.horizontal, showsIndicators: false) {
+                        WheelFriendlyHorizontalScrollView {
                             HStack(spacing: 4) {
                                 ForEach(files) { file in
                                     Button(action: {
@@ -1418,134 +1427,6 @@ struct AntigravityHubView: View {
                     .stroke(activeBrand.accentColor.opacity(0.16), lineWidth: 0.6)
             )
         }
-    }
-
-    // MARK: - SubMode 2: Official Safe `agy --sandbox` Quick Chat
-    private var quickChatSection: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(Color.white.opacity(0.035))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .stroke(Color.white.opacity(0.07), lineWidth: 0.6)
-                    )
-
-                if chat.messages.isEmpty {
-                    VStack(spacing: 8) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "checkmark.shield.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color(red: 0.28, green: 0.88, blue: 0.60))
-                            Text("通过官方 agy CLI 安全沙箱直连对话")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.60))
-                        }
-
-                        HStack(spacing: 6) {
-                            quickChip("帮我写一个排查端口的命令")
-                            quickChip("总结常见 Git 回滚操作")
-                        }
-                    }
-                    .padding(10)
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(spacing: 7) {
-                                if chat.isStreaming && !chat.liveStatusText.isEmpty {
-                                    HStack(spacing: 6) {
-                                        ProgressView()
-                                            .scaleEffect(0.5)
-                                            .frame(width: 12, height: 12)
-                                        Text(chat.liveStatusText)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(Color(red: 0.58, green: 0.72, blue: 1.0).opacity(0.85))
-                                        Spacer()
-                                    }
-                                    .padding(.horizontal, 4)
-                                    .id("quickChatTop")
-                                }
-
-                                ForEach(chat.messages.reversed()) { msg in
-                                    ChatBubbleView(
-                                        message: msg,
-                                        isCopied: chat.copiedMessageID == msg.id,
-                                        onCopy: { chat.copyMessage(msg) }
-                                    )
-                                    .id(msg.id)
-                                }
-                            }
-                            .padding(8)
-                        }
-                        .onChange(of: chat.messages.count) { _, _ in
-                            if let newestID = chat.messages.last?.id {
-                                proxy.scrollTo(newestID, anchor: .top)
-                            }
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            HStack(alignment: .bottom, spacing: 6) {
-                MacChatInputField(
-                    text: $draftPrompt,
-                    placeholder: chat.isCliAvailable ? "向 Antigravity CLI 提问…（回车发送）" : "未检测到 agy CLI",
-                    isDisabled: chat.isStreaming || !chat.isCliAvailable,
-                    onEditingActivated: onEditingActivated,
-                    onEditingEnded: onEditingEnded,
-                    onSubmit: submitPrompt
-                )
-                .frame(height: 30)
-                .padding(.horizontal, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.white.opacity(0.11), lineWidth: 0.7)
-                        )
-                )
-
-                if chat.isStreaming {
-                    Button(action: { chat.stopGeneration() }) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 30)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color(red: 1.0, green: 0.34, blue: 0.38))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("停止生成")
-                } else {
-                    let canSend = !draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.isCliAvailable
-                    Button(action: submitPrompt) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(canSend ? .white : .white.opacity(0.35))
-                            .frame(width: 30, height: 30)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(
-                                        canSend
-                                            ? AnyShapeStyle(LinearGradient(
-                                                colors: [Color(red: 0.45, green: 0.44, blue: 1.0), Color(red: 0.24, green: 0.72, blue: 1.0)],
-                                                startPoint: .topLeading,
-                                                endPoint: .bottomTrailing
-                                            ))
-                                            : AnyShapeStyle(Color.white.opacity(0.08))
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                }
-            }
-        }
-        .frame(maxHeight: .infinity)
     }
 
     // MARK: - SubMode 3: Official Compliant Model Quota (`agy usage --json`)
@@ -1740,9 +1621,9 @@ struct AntigravityHubView: View {
 
             Spacer(minLength: 0)
 
-                // Compact model chips (scrollable horizontally with smooth right-edge fade mask)
+                // Compact model chips (mouse-wheel horizontal scroll + smooth right-edge fade mask)
                 if !group.modelNames.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    WheelFriendlyHorizontalScrollView {
                         HStack(spacing: 4) {
                             ForEach(group.modelNames, id: \.self) { model in
                                 Text(model)
@@ -1907,8 +1788,7 @@ struct AntigravityHubView: View {
 
     private func iconForSubMode(_ mode: SubMode) -> String {
         switch mode {
-        case .sessions: return "dot.radiowaves.left.and.right"
-        case .quickChat: return "bubble.left.and.sparkles"
+        case .sessions: return "sparkles"
         case .quota: return "gauge.with.dots.needle.67percent"
         }
     }
@@ -1917,33 +1797,6 @@ struct AntigravityHubView: View {
         if percent >= 50 { return Color(red: 0.24, green: 0.88, blue: 0.58) }
         if percent >= 20 { return Color(red: 1.0, green: 0.74, blue: 0.22) }
         return Color(red: 1.0, green: 0.36, blue: 0.40)
-    }
-
-    private func quickChip(_ text: String) -> some View {
-        Button(action: {
-            draftPrompt = ""
-            chat.sendPrompt(text)
-        }) {
-            Text(text)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.white.opacity(0.76))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(Color.white.opacity(0.07))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.6))
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(!chat.isCliAvailable)
-    }
-
-    private func submitPrompt() {
-        let prompt = draftPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !chat.isStreaming else { return }
-        draftPrompt = ""
-        chat.sendPrompt(prompt)
     }
 
     private func stepIcon(_ step: AgyStepItem) -> String {
@@ -2153,8 +2006,28 @@ private enum MarkdownParseCache {
             return AttributedString(cached)
         }
         let normalized = raw
-            .replacingOccurrences(of: #"^#{1,6}\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\n#{1,6}\s+"#, with: "\n", options: .regularExpression)
+            .components(separatedBy: "\n")
+            .map { line -> String in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if let range = line.range(of: #"^\s*#{1,6}\s+"#, options: .regularExpression) {
+                    let heading = String(line[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                    return heading.isEmpty ? "" : "**\(heading)**"
+                }
+                if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                    return "────────"
+                }
+                if let range = line.range(of: #"^(\s*)[-*]\s+"#, options: .regularExpression) {
+                    let prefixSpaces = line[range].prefix(while: { $0 == " " || $0 == "\t" })
+                    let body = line[range.upperBound...]
+                    return "\(prefixSpaces)• \(body)"
+                }
+                if let range = line.range(of: #"^\s*>\s?"#, options: .regularExpression) {
+                    let body = line[range.upperBound...]
+                    return "▎ \(body)"
+                }
+                return line
+            }
+            .joined(separator: "\n")
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         if let attr = try? AttributedString(markdown: normalized, options: options) {
             if let nsAttr = try? NSAttributedString(attr, including: \.foundation) {
@@ -2166,7 +2039,7 @@ private enum MarkdownParseCache {
     }
 }
 
-private struct MarkdownRichContentView: View {
+struct MarkdownRichContentView: View {
     enum Segment: Identifiable {
         case prose(id: Int, content: String)
         case code(id: Int, language: String, content: String)
@@ -2282,7 +2155,7 @@ private struct MarkdownCodeBlockCard: View {
                 .buttonStyle(.plain)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            WheelFriendlyHorizontalScrollView {
                 Text(code)
                     .font(.system(size: fontSize, design: .monospaced))
                     .foregroundStyle(Color(red: 0.78, green: 0.90, blue: 1.0))

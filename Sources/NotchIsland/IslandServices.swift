@@ -21,6 +21,7 @@ final class IslandServices {
     let launchAtLogin = LaunchAtLoginManager()
     let selectionMonitor: TextSelectionMonitor
     let selectionTranslator = SelectionTranslationService()
+    let selectionAI = SelectionAskAIService()
 
     init() {
         self.selectionMonitor = TextSelectionMonitor(clipboardMonitor: clipboard)
@@ -30,6 +31,7 @@ final class IslandServices {
         hotKeys.stop()
         selectionMonitor.stop()
         selectionTranslator.cancel()
+        selectionAI.cancel()
         systemEvents.stop()
         downloadsMonitor.stop()
         agyMonitor.stop()

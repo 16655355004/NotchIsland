@@ -29,10 +29,16 @@ final class AntigravityChatService: ObservableObject {
     @Published private(set) var recentWorkspaces: [URL] = []
     @Published var pendingDraftPrompt: String?
     @Published var shouldAutoSendPendingPrompt: Bool = false
+    @Published var routeQuickChatToAgySpark: Bool {
+        didSet {
+            UserDefaults.standard.set(routeQuickChatToAgySpark, forKey: routeToAgySparkKey)
+        }
+    }
 
     var onChatEventAlert: ((AgyAlertEvent) -> Void)?
 
     private let recentWorkspacesKey = "com.dwh.NotchIsland.recentAgyWorkspaces"
+    private let routeToAgySparkKey = "com.dwh.NotchIsland.routeQuickChatToAgySpark"
     private var activeProcess: Process?
     private var activeAssistantMessageID: UUID?
     private var copiedClearTask: Task<Void, Never>?
@@ -47,7 +53,132 @@ final class AntigravityChatService: ObservableObject {
     init() {
         let defaultDir = URL(fileURLWithPath: NSHomeDirectory())
         self.workingDirectory = defaultDir
+        if UserDefaults.standard.object(forKey: routeToAgySparkKey) != nil {
+            self.routeQuickChatToAgySpark = UserDefaults.standard.bool(forKey: routeToAgySparkKey)
+        } else {
+            self.routeQuickChatToAgySpark = Self.locateAgySparkApp() != nil
+        }
         loadRecentWorkspaces()
+    }
+
+    static func locateAgySparkApp() -> URL? {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.dwh.AGYSpark"),
+           FileManager.default.fileExists(atPath: appURL.path) {
+            return appURL
+        }
+        let candidates = [
+            "/Applications/AGYSpark.app",
+            "\(NSHomeDirectory())/Applications/AGYSpark.app",
+            "\(NSHomeDirectory())/jisoo/AgyDesk/AGYSpark.app"
+        ]
+        for path in candidates where FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    @discardableResult
+    static func openAgySparkURL(_ url: URL) -> Bool {
+        let isRunning = NSWorkspace.shared.runningApplications.contains {
+            $0.bundleIdentifier == "com.dwh.AGYSpark"
+        }
+        if isRunning {
+            return NSWorkspace.shared.open(url)
+        }
+        if let appURL = locateAgySparkApp() {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config) { _, _ in }
+            return true
+        }
+        return NSWorkspace.shared.open(url)
+    }
+
+    var isAgySparkInstalled: Bool {
+        Self.locateAgySparkApp() != nil
+    }
+
+    var isAgySparkLinked: Bool {
+        routeQuickChatToAgySpark && isAgySparkInstalled
+    }
+
+    @discardableResult
+    func openInAgySpark(
+        prompt: String? = nil,
+        sessionID: String? = nil,
+        cwd: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        mode: String? = nil,
+        autoSend: Bool = true
+    ) -> Bool {
+        var components = URLComponents()
+        components.scheme = "agyspark"
+        let effectiveCwd = (cwd?.isEmpty == false) ? cwd! : workingDirectory.path
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "cwd", value: effectiveCwd)
+        ]
+
+        if let model, !model.isEmpty {
+            queryItems.append(URLQueryItem(name: "model", value: model))
+        }
+        if let effort, !effort.isEmpty {
+            queryItems.append(URLQueryItem(name: "effort", value: effort))
+        }
+        if let mode, !mode.isEmpty {
+            queryItems.append(URLQueryItem(name: "mode", value: mode))
+        }
+
+        if let prompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty {
+            components.host = "ask"
+            queryItems.append(URLQueryItem(name: "text", value: prompt))
+            if autoSend {
+                queryItems.append(URLQueryItem(name: "send", value: "1"))
+            }
+        } else {
+            components.host = "open"
+            if let sid = sessionID, !sid.isEmpty {
+                queryItems.append(URLQueryItem(name: "session", value: sid))
+            }
+        }
+        components.queryItems = queryItems
+        guard let url = components.url else { return false }
+        let ok = Self.openAgySparkURL(url)
+        if ok && prompt != nil {
+            liveStatusText = "已发送到 AGYSpark"
+        }
+        return ok
+    }
+
+    @discardableResult
+    func startNewConversationInAgySpark(cwd: String? = nil) -> Bool {
+        var components = URLComponents()
+        components.scheme = "agyspark"
+        components.host = "new"
+        let effectiveCwd = (cwd?.isEmpty == false) ? cwd! : workingDirectory.path
+        components.queryItems = [URLQueryItem(name: "cwd", value: effectiveCwd)]
+        guard let url = components.url else { return false }
+        return Self.openAgySparkURL(url)
+    }
+
+    @discardableResult
+    func updateAgySparkConfig(
+        cwd: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        mode: String? = nil
+    ) -> Bool {
+        var components = URLComponents()
+        components.scheme = "agyspark"
+        components.host = "config"
+        var items: [URLQueryItem] = []
+        if let cwd, !cwd.isEmpty { items.append(URLQueryItem(name: "cwd", value: cwd)) }
+        if let model, !model.isEmpty { items.append(URLQueryItem(name: "model", value: model)) }
+        if let effort, !effort.isEmpty { items.append(URLQueryItem(name: "effort", value: effort)) }
+        if let mode, !mode.isEmpty { items.append(URLQueryItem(name: "mode", value: mode)) }
+        components.queryItems = items
+        guard let url = components.url else { return false }
+        return Self.openAgySparkURL(url)
     }
 
     var agyBinaryPath: String? {
