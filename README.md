@@ -1,84 +1,142 @@
+<div align="center">
+
+<img src="Assets/AppIcon-1024.png" width="120" height="120" alt="NotchIsland Icon" />
+
 # NotchIsland
 
-专为 MacBook 刘海屏打造的轻量级原生灵动岛应用（Swift + SwiftUI + AppKit，macOS 14+）。
+**专为 MacBook 刘海屏打造的原生极速灵动岛**
 
-<p align="center">
-  <img src="Assets/AppIcon-1024.png" width="128" height="128" alt="NotchIsland Icon" />
+*零第三方依赖 · 纯原生 Swift 6 + SwiftUI + AppKit · 120Hz 丝滑交互*
+
+<p>
+  <a href="https://github.com/16655355004/NotchIsland/actions/workflows/ci.yml">
+    <img src="https://github.com/16655355004/NotchIsland/actions/workflows/ci.yml/badge.svg" alt="Build & Safety Audit CI" />
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" />
+  </a>
+  <a href="https://www.apple.com/macos/">
+    <img src="https://img.shields.io/badge/platform-macOS%2014.0%2B-007AFF.svg" alt="Platform: macOS 14.0+" />
+  </a>
+  <a href="https://swift.org">
+    <img src="https://img.shields.io/badge/swift-6.0-F05138.svg" alt="Swift 6.0" />
+  </a>
+  <a href="https://github.com/16655355004/NotchIsland/releases/latest">
+    <img src="https://img.shields.io/github/v/release/16655355004/NotchIsland?color=22c55e&label=release" alt="Latest Release" />
+  </a>
 </p>
 
-- **运行平台**：macOS 14.0+（Apple Silicon M1/M2/M3/M4）
-- **零隐私权限弹窗**：纯系统原生框架（`SwiftUI` + `AppKit` + `IOKit` + `CoreAudio` + `Carbon` + `Vision` + `ServiceManagement`），无第三方依赖
+<p>
+  <strong>简体中文</strong> &nbsp;·&nbsp; <a href="README_EN.md">English</a>
+</p>
 
-## 快速安装（免弹窗一行命令 · 推荐）
+</div>
 
-打开「终端」粘贴以下一行命令回车即可自动下载、校验 SHA-256、安装到 `/Applications` 并直接启动（**无需进入「隐私与安全性」设置，完全无拦截弹窗**）：
+---
+
+## ✨ 为什么选择 NotchIsland？
+
+NotchIsland 与 MacBook 物理刘海无缝融为一体：**平时 100% 隐藏零打扰**，鼠标移至顶部刘海即可按你的偏好**弹性展开完整灵动岛**或**直接浮出迷你任务窗口**。全栈使用 macOS 原生系统框架编写（无 Electron、无第三方库），内存轻盈、支持 120Hz 高刷丝滑滚动。
+
+---
+
+## 🚀 快速安装
+
+### 方式一：一行命令自动安装（免 Gatekeeper 弹窗 · 推荐）
+
+打开「终端」粘贴并回车，脚本将自动查询最新 Release、强制校验 **SHA-256 哈希**与 **`codesign` 代码签名**、安装至 `/Applications` 并直接启动：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/16655355004/NotchIsland/main/install.sh | bash
 ```
 
-> 装好后应用内置 **自动检查更新 + 一键原地更新重启**，后续升级无需手动重新下载。
+> 💡 安装完成后内置**后台自动下载更新 + 手动点击重启**功能，新版本将在后台完成下载与安全校验，点击「重启更新」即可零打断升级。
 
-## 小白 30 秒鼠标安装指南（必看）
+### 方式二：手动下载安装包（ZIP / DMG）
 
-由于本项目是免费开源软件（未向苹果缴纳每年 \$99 的商业开发者证书年费），从浏览器下载后**第一次打开**可能会弹出系统安全提示框（“无法打开 / Apple 无法验证”）。无需敲任何复杂命令，按下面 **3 步纯鼠标点按**即可（仅首次需要，之后永久正常秒开）：
+前往 [GitHub Releases](https://github.com/16655355004/NotchIsland/releases/latest) 下载 **`NotchIsland-x.x.x.zip`**（推荐）或 `NotchIsland-x.x.x.dmg`，将 `NotchIsland.app` 拖入 `Applications` 即可。
 
-1. **下载并拖入应用程序**：前往 [Releases 下载页](https://github.com/16655355004/NotchIsland/releases) 优先下载 **`NotchIsland-x.x.x.zip`**（双击即可直接解压出文件夹，系统不会拦截压缩包本身；也可下载 `NotchIsland-x.x.x.dmg`），把里面的 **`NotchIsland`** 图标拖进右侧 **`Applications`（应用程序）** 文件夹，然后去「应用程序」或启动台双击它。
-2. **弹窗点「完成」（别点蓝色按钮！）**：看到“未打开 NotchIsland”弹窗时，**✅ 点击左边的灰色「完成 / 好」按钮**（**❌ 千万不要点右边蓝色的「移到废纸篓」**！安装包内同时附带了免拦截的《首次打不开请点我（图文指南）.pdf》可随时对照查看）。
-3. **在系统设置点一次「仍要打开」**：点击屏幕左上角 ** 苹果图标 →「系统设置」→ 左侧「隐私与安全性」**，往下拉到最底部，找到“已阻止使用 NotchIsland”，点击右侧的 **「仍要打开」** 并输入开机密码或按指纹，就大功告成了！
+<details>
+<summary>📖 首次打开如遇 macOS 安全提示，点此展开 30 秒纯鼠标解决指南</summary>
 
-> **懒人一键快捷法（可选）**：如果你懒得去系统设置里往下滑，把软件拖进 `Applications` 后，按键盘 `⌘ + 空格` 搜 **「终端」** 打开，粘贴下面这一行按回车，即可一键解除限制并自动打开软件：
-> ```bash
-> xattr -cr /Applications/NotchIsland.app && open /Applications/NotchIsland.app
-> ```
+由于本项目为免费开源软件（未购买每年 $99 商业开发者公证证书），从浏览器手动下载后**首次打开**可能弹出“Apple 无法验证”提示，只需操作一次（之后永久秒开）：
 
-## 核心功能
+1. 弹出提示框时，**✅ 点击左侧「完成 / 好」**（❌ 切勿点击「移到废纸篓」；安装包内同时附带《首次打不开请点我（图文指南）.pdf》）。
+2. 打开 ** 系统设置 → 隐私与安全性**，滑至底部找到“已阻止使用 NotchIsland”，点击 **「仍要打开」** 并验证指纹/密码即可。
+3. **或使用一行命令快速放行**：
+   ```bash
+   xattr -cr /Applications/NotchIsland.app && open /Applications/NotchIsland.app
+   ```
 
-- **平时完全隐藏，悬停 / 快捷键即刻展开**
-  - 空闲时 100% 隐藏在物理刘海内，零视觉打扰、不拦截菜单栏点击；支持单实例检测（重复打开自动唤起已有实例）。
-  - 鼠标滑至顶部刘海弹性展开（`588 × 392` 宽屏双栏比例），内置 90ms 防误触延迟与全屏应用静默防误触，支持多屏跟随鼠标与图钉固定。
-  - 内置零权限系统级全局快捷键：`⌃⌥Space`（展开/收起）、`⇧⌥V`（剪贴板）、`⇧⌥N`（快捷便签）、`⇧⌥A`（Antigravity）。
-- **Antigravity 合规联动（`AGY`）**
-  - **一键配置只读 Hook & 实时监控**：应用内支持一键安全注册只读观察脚本到 `~/.gemini/config/hooks.json`（带并发文件锁保护），实时同步多会话状态、正序步骤清单、倒序对话时间线与思考过程；按当前使用模型自动切换官方 **Gemini / Claude** 品牌 Logo 与对话区水印背景，支持**自适应宽度 + 一键收起步骤栏全宽阅读**，内置 Markdown 解析缓存保持高帧率流畅滚动。
-  - **运行中刘海动效（双样式可切换）**：默认采用**环绕刘海流光**（紧贴物理刘海外轮廓同心流动的四色极光灯带与任务进度光带），同时保留经典的**刘海两侧（左动态 AI 品牌 Logo + 右流光圆形进度环）**，可在顶部状态栏 `任务进度动画样式` 随时一键切换并即时预览；任务完成（绿）、需要确认选择（琥珀）、执行失败（红）时自动弹出灵动岛提醒胶囊与提示音。
-  - **环境自检与一键安装引导**：自动检测本机是否安装 Antigravity 客户端与官方 `agy` CLI；未安装客户端时一键跳转官网下载，未安装 CLI 时在获得用户明确确认后可自动运行官方脚本安装。
-  - **应用内自动更新 & 稳定签名保权**：定期静默检查 GitHub Releases 新版本，支持 SHA-256 校验、实时进度下载、原子替换与自动重启；构建脚本自动使用本机稳定证书签名，后续更新持续保留辅助功能等系统权限。
-  - **官方合规模型额度监控与智能提醒**：调用官方 `agy usage --json` 只读查询（0 Token 消耗、本地持久化秒开展示），在 `AGY → 模型额度` 以官方 Gemini / Claude 品牌卡片展示 5 小时与每周剩余环形仪表、精确重置时间与实时倒计时；支持 **50% / 20% / 10% / 耗尽** 阶梯提醒、**重置前倒计时**（5h ≤ 1h / 周 ≤ 6h）与**恢复满额**灵动岛弹窗提醒（点击直达额度页）。
-  - **快捷沙箱对话**：调用本机官方 `agy` CLI（`--output-format stream-json --sandbox`），支持多轮流式对话、最近工作目录快速切换、剪贴板内容一键发问、中文输入法与随时停止。
-- **系统原生实时动效**
-  - 基于 `IOKit.ps` 与 `CoreAudio`（零隐私权限弹窗）：插拔充电 / 适配器瓦数 / 低电量提醒、AirPods 与蓝牙音频连接及电量提示、键盘音量与静音丝滑 HUD。
-- **系统监控 + 端口速查 + 番茄专注计时（`概览`）**
-  - 按「活动监视器」口径统计已用内存（App / 联动 / 压缩 / 缓存）、内存趋势迷你折线图、Swap 占用、实时 CPU 占用与上下行网速。
-  - 基于内核 `mmap / munmap` 安全回收闲置缓存；按应用聚合多进程内存排行与本机 TCP 监听端口速查，支持一键浏览器打开 `localhost:PORT`、复制地址与二次点击防误触安全关闭/清理。
-  - 内置**番茄钟 / 专注倒计时**（5m / 15m / 25m / 45m 预设、暂停/继续/+5m），收起后自动在刘海两侧常驻实时倒计时，结束时弹出完成提醒胶囊与提示音。
-- **持久化剪贴板管理 & 离线 OCR（`剪贴板`）**
-  - 最多记录 50 条文本、链接、文件与图片，图片独立 PNG 落盘缓存与有界 `NSCache` 内存缓存（重启不丢失、低内存、零卡顿）；支持关键词实时搜索、星标置顶、分类筛选、链接直达浏览器、文件/图片转存中转站、**图片原生离线 Vision OCR 识字**及一键发送到 AGY 提问。
-- **文件临时中转站 & 浏览器下载灵动胶囊（`中转`）**
-  - 自动监听 `~/Downloads` 浏览器下载完成事件，从刘海弹出**可直接按住拖出**的下载完成胶囊（支持一键打开、Finder 定位并自动收入中转站）；拖动文件至刘海自动弹开暂存，内置**最新下载**、**最新截图**、**图片离线 OCR 识字**、**多文件一键打包 ZIP** 与原生 **AirDrop 隔空投送**。
-- **快捷便签 / 临时草稿框（`便签`）**
-  - 支持最多 5 个本地自动保存草稿，原生支持中文输入法与 `⌘A / ⌘C / ⌘V / ⌘X / ⌘Z`。
-- **全局划词助手（可选开启 · 隐私合规）**
-  - 默认关闭、零打扰；可在灵动岛展开态右上角点击 **「划词」** 或在顶部菜单栏 NotchIsland 图标中勾选 **「划词助手（复制 / 翻译 / 问 Gemini / 存便签）」**，经隐私同意并开启系统「辅助功能」权限后启用。
-  - 在任意应用划选文字松手即在光标旁浮现无框暗黑玻璃胶囊：**复制**、**翻译**（默认对接**有道智云 API v3** 毫秒级直连，支持单词音标与词典释义展示，应用 ID/密钥本地 `0600` 持久化存储；亦可在状态栏切换为官方 `agy` CLI）、**问 Gemini**（直达灵动岛 AGY 对话框）、**存便签**；自动跳过密码框与常见密码管理器，并支持按当前应用一键屏蔽。
-- **开机自动启动**
-  - 菜单栏一键开关（优先使用 macOS 14+ 原生 `SMAppService`，并兼容 `LaunchAgents` 回退）。
+</details>
 
-## 编译与打包
+---
 
-需要 macOS 14+ 及 Xcode / Swift 6 工具链：
+## 🧩 核心功能一览
+
+| 模块 | 核心能力 |
+| :--- | :--- |
+| **🪟 悬浮迷你任务坞** | 设为首选后，悬停刘海**不展开大岛**，直接在刘海下方弹性滑出 **5 × 2 应用图标网格**；兼容台前调度（Stage Manager）与程序坞兜底、严格 1 应用 1 卡片去重、错峰波浪弹出动画，点击即刻切换或重新拉起主窗口 |
+| **⚡ 快捷启动（`⌘1`）** | 4 列常用 macOS 应用快捷启动器，支持右键移除与独立「管理」编辑模式，杜绝悬停误删 |
+| **✨ Antigravity 联动（`⌘2`）** | 一键配置只读 Hook 实时监控多会话步骤与对话流、自动切换 **Gemini / Claude** 品牌标识；双样式刘海进度动效（环绕四色流光 / 刘海两侧进度环）；官方 `agy usage` 5h & 周额度监控与重置倒计时胶囊；内置沙箱快捷对话 |
+| **📊 系统概览（`⌘3`）** | 活动监视器同口径内存统计（App / 联动 / 压缩 / 缓存）、实时 CPU & 网速折线图、安全 `mmap` 缓存整理、按应用聚合内存排行、本机 TCP 端口速查与**番茄专注计时器**（收起后常驻刘海倒计时） |
+| **📋 剪贴板历史（`⌘4`）** | 持久化记录 50 条文本/链接/文件/图片（后台异步 PNG 落盘 + 有界内存缓存），支持实时搜索、星标置顶、**原生离线 Vision OCR 识字**、一键转存中转站或直接向 AGY 提问 |
+| **📥 文件中转站（`⌘5`）** | 监听浏览器下载完成自动弹出**可拖出胶囊**；拖文件至刘海自动弹开暂存，支持最新下载/截图速取、离线 OCR、多文件一键打包 ZIP 与原生 **AirDrop 隔空投送** |
+| **📝 快捷便签（`⌘6`）** | 最多 5 份本地自动保存草稿，完整支持中文输入法与 `⌘A / ⌘C / ⌘V / ⌘X / ⌘Z` |
+| **🔤 全局划词助手** | 可选开启，任意应用划选文字即浮现暗黑玻璃胶囊：**复制 / 翻译**（有道智云 v3 或 `agy` CLI）/**问 AI**（支持 OpenAI 兼容自定义模型与 Gemini）/**存便签**；自动跳过密码框并支持按应用屏蔽 |
+| **🖱️ 120Hz 丝滑滚轮** | 可选开启，全局普通鼠标滚轮模拟 Apple 触控板惯性丝滑滚动，支持细腻/标准/极速三档预设、方向反转、`Shift` 横向滚动与分应用排除 |
+| **🔋 原生系统 HUD** | 基于 `IOKit.ps` 与 `CoreAudio` 零权限实现：插拔充电与适配器瓦数、低电量提醒、AirPods/蓝牙音频切换及电量、音量与静音灵动提示 |
+
+---
+
+## ⌨️ 快捷键速查
+
+| 快捷键 | 作用范围 | 功能说明 |
+| :--- | :--- | :--- |
+| `⌃⌥Space` | 全局 | 展开 / 收起灵动岛 |
+| `⇧⌥V` | 全局 | 直接打开「剪贴板」并固定 |
+| `⇧⌥N` | 全局 | 直接打开「便签」并固定 |
+| `⇧⌥A` | 全局 | 直接打开「Antigravity」并固定 |
+| `⌘1` – `⌘6` | 展开态 | 在 6 个标签页之间瞬时切换 |
+| `Esc` | 展开态 / 任务坞 | 快速收起灵动岛或迷你任务坞 |
+
+---
+
+## 🔐 安全与工程设计
+
+- **钥匙串加密存储**：划词 AI 的 OpenAI API Key 与有道智云 `appSecret` 均存储于 macOS 系统 Keychain（`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`），配置文件采用 `0o600` 原子替换写入消除 TOCTOU 窗口。
+- **端到端更新校验**：更新源严格限定本仓库 GitHub Releases 与官方 CDN 域名，强制校验 **64 位 SHA-256 哈希**、**Bundle ID**、**`codesign --verify --deep --strict`** 与证书 **Team ID**，重启替换前再次复验签名。
+- **HTTPS 强制保护**：划词 AI 自定义接口强制要求 `https://`（仅本机 `localhost` / `127.0.0.1` / `::1` 允许 HTTP）。
+- **稳定签名保权**：本地构建脚本自动优先选用本机稳定代码签名证书，后续版本更新持久保留系统「辅助功能」等权限。
+- **纯原生零卡顿渲染**：所有高频滚动列表与菜单弹窗均采用自研 AppKit 坐标指针追踪与滚动期状态抑制，消除无焦点面板下的重绘掉帧。
+
+---
+
+## 🛠️ 本地编译与打包
+
+需要 **macOS 14.0+** 与 **Xcode / Swift 6.0** 工具链：
 
 ```bash
 git clone https://github.com/16655355004/NotchIsland.git
 cd NotchIsland
 
-# 编译并生成 NotchIsland.app
+# 1. 编译 Release 并生成带稳定签名的 NotchIsland.app
 ./build_app.sh
 open NotchIsland.app
 
-# 一键打包免拦解压版 ZIP 与 DMG 安装镜像（均内置《首次打不开请点我（图文指南）.pdf》与 Applications 快捷方式）
+# 2. 一键打包 ZIP、SHA-256 校验文件与 DMG 安装镜像
 ./package_dmg.sh
 ```
 
-## 可选：启用 Antigravity 实时进度与提醒
+<details>
+<summary>🔗 可选：手动配置 Antigravity 只读观察 Hook</summary>
 
-在 `~/.gemini/config/hooks.json` 中注册本项目自带的只读观察脚本 `hooks/agy_status_hook.py`（分别挂接 `SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop` 事件）即可开启刘海动效与任务进度同步。
+应用内支持在状态栏菜单一键同步配置；如需手动注册，可将项目自带的只读观察脚本 `hooks/agy_status_hook.py` 挂接至 `~/.gemini/config/hooks.json` 的 `SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop` 事件。
+
+</details>
+
+---
+
+## 📄 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

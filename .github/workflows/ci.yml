@@ -1,0 +1,36 @@
+name: Build & Safety Audit CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-audit:
+    name: Build & Safety Audit
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Shell script syntax & safety checks
+        run: |
+          bash -n install.sh
+          bash -n build_app.sh
+          bash -n package_dmg.sh
+          # Verify VERSION file format (major.minor.patch)
+          grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' VERSION
+          # Verify fail-closed SHA-256 and codesign enforcement in install.sh
+          grep -q 'shasum -a 256' install.sh
+          grep -q 'codesign --verify --deep --strict' install.sh
+          # Verify strict GitHub release URL allowlist (no wildcard .githubusercontent.com)
+          ! grep -q 'hasSuffix(".githubusercontent.com")' Sources/NotchIsland/SecurityAndProcessHelpers.swift
+          echo "Shell & security baseline checks passed."
+
+      - name: Build with Swift 6 (strict concurrency)
+        run: |
+          swift --version
+          swift build
