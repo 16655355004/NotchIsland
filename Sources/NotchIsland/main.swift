@@ -24,9 +24,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
 
         let controller = NotchPanelController(services: services)
-        controller.onQuitRequested = {
-            NSApp.terminate(nil)
-        }
         controller.start()
         self.notchController = controller
         self.selectionPopupController = SelectionPopupController(services: services, notchController: controller)

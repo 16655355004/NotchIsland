@@ -7,12 +7,14 @@ struct ShelfFileItem: Identifiable, Equatable {
     let url: URL
     let addedAt: Date
     let isFromDownload: Bool
+    let fileSizeText: String
 
     init(id: UUID = UUID(), url: URL, addedAt: Date = Date(), isFromDownload: Bool = false) {
         self.id = id
         self.url = url
         self.addedAt = addedAt
         self.isFromDownload = isFromDownload
+        self.fileSizeText = Self.computeFileSizeText(for: url)
     }
 
     var name: String {
@@ -27,7 +29,7 @@ struct ShelfFileItem: Identifiable, Equatable {
         ImageOCRService.isSupportedImageURL(url)
     }
 
-    var fileSizeText: String {
+    private static func computeFileSizeText(for url: URL) -> String {
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]) else {
             return "文件"
         }
@@ -50,10 +52,25 @@ final class FileShelfStore: ObservableObject {
     private let storageKey = "com.dwh.NotchIsland.shelfPaths"
     private let downloadPathsKey = "com.dwh.NotchIsland.shelfDownloadPaths"
     private var clearBannerTask: Task<Void, Never>?
+    private var iconCache: [String: NSImage] = [:]
 
     init() {
         loadSavedItems()
         Self.cleanupStaleTempArchives()
+    }
+
+    func icon(for item: ShelfFileItem) -> NSImage {
+        let key = item.url.path
+        if let cached = iconCache[key] {
+            return cached
+        }
+        let img = NSWorkspace.shared.icon(forFile: key)
+        img.size = NSSize(width: 32, height: 32)
+        if iconCache.count > 64 {
+            iconCache.removeAll(keepingCapacity: true)
+        }
+        iconCache[key] = img
+        return img
     }
 
     func addFiles(_ urls: [URL], announce: String? = nil, isFromDownload: Bool = false) {

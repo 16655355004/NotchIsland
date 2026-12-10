@@ -27,8 +27,17 @@ final class HotKeyManager: ObservableObject {
 
     private let enabledKey = "com.dwh.NotchIsland.globalHotKeysEnabled"
     private let signature: OSType = 0x4E49534C // 'NISL'
-    private var eventHandlerRef: EventHandlerRef?
-    private var hotKeyRefs: [EventHotKeyRef] = []
+    nonisolated(unsafe) private var eventHandlerRef: EventHandlerRef?
+    nonisolated(unsafe) private var hotKeyRefs: [EventHotKeyRef] = []
+
+    deinit {
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        if let handler = eventHandlerRef {
+            RemoveEventHandler(handler)
+        }
+    }
 
     init() {
         if UserDefaults.standard.object(forKey: enabledKey) == nil {

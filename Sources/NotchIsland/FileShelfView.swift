@@ -283,20 +283,17 @@ struct FileShelfView: View {
                     .padding(16)
                 } else {
                     VStack(spacing: 6) {
+                        let shelfRowHeight: CGFloat = 42
+                        let shelfRowSpacing: CGFloat = 5
+                        let shelfPad: CGFloat = 8
                         ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(spacing: 5) {
+                            LazyVStack(spacing: shelfRowSpacing) {
                                 ForEach(store.items) { item in
                                     ShelfFileRow(
                                         item: item,
+                                        icon: store.icon(for: item),
                                         isHovered: hoveredID == item.id,
                                         isRunningOCR: store.ocrRunningItemID == item.id,
-                                        onHoverChanged: { hovering in
-                                            if hovering {
-                                                hoveredID = item.id
-                                            } else if hoveredID == item.id {
-                                                hoveredID = nil
-                                            }
-                                        },
                                         onDragStarted: { onDragOutStateChanged(true) },
                                         onDragEnded: { onDragOutStateChanged(false) },
                                         onOCR: item.isImageFile ? { store.recognizeText(for: item) } : nil,
@@ -305,9 +302,24 @@ struct FileShelfView: View {
                                         onReveal: { store.revealInFinder(item) },
                                         onRemove: { store.remove(item) }
                                     )
+                                    .frame(height: shelfRowHeight)
                                 }
                             }
-                            .padding(8)
+                            .padding(shelfPad)
+                            .background(
+                                ScrollListPointerTracker(
+                                    itemCount: store.items.count,
+                                    rowStride: shelfRowHeight + shelfRowSpacing,
+                                    topPadding: shelfPad
+                                ) { hitIndex in
+                                    if let hitIndex, hitIndex >= 0, hitIndex < store.items.count {
+                                        let hitID = store.items[hitIndex].id
+                                        if hoveredID != hitID { hoveredID = hitID }
+                                    } else if hoveredID != nil {
+                                        hoveredID = nil
+                                    }
+                                }
+                            )
                         }
 
                         if highlightDropZone {
@@ -362,9 +374,9 @@ struct FileShelfView: View {
 
 private struct ShelfFileRow: View {
     let item: ShelfFileItem
+    let icon: NSImage
     let isHovered: Bool
     let isRunningOCR: Bool
-    let onHoverChanged: (Bool) -> Void
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onOCR: (() -> Void)?
@@ -382,7 +394,7 @@ private struct ShelfFileRow: View {
                 onDragEnded: onDragEnded
             ) {
                 HStack(spacing: 9) {
-                    Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
+                    Image(nsImage: icon)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: 24, height: 24)
@@ -487,6 +499,5 @@ private struct ShelfFileRow: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isHovered ? Color.white.opacity(0.11) : Color.white.opacity(0.05))
         )
-        .onHover(perform: onHoverChanged)
     }
 }

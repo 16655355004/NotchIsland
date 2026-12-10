@@ -174,8 +174,6 @@ final class NotchPanelController: NSObject {
     private var isDraggingExternalFiles = false
     private var recentAlertFingerprints: [String: Date] = [:]
 
-    var onQuitRequested: (() -> Void)?
-
     init(services: IslandServices) {
         if UserDefaults.standard.object(forKey: liveAnimKey) == nil {
             self.liveNotchAnimationEnabled = true
@@ -908,7 +906,6 @@ final class NotchPanelController: NSObject {
             services: services,
             onSelectTab: { [weak self] tab in self?.selectTab(tab) },
             onTogglePin: { [weak self] in self?.togglePin() },
-            onQuit: { [weak self] in self?.onQuitRequested?() },
             onTextEditingActivated: { [weak self] in self?.activateKeyboardFocus() },
             onTextEditingEnded: { [weak self] in
                 self?.deactivateKeyboardFocus()

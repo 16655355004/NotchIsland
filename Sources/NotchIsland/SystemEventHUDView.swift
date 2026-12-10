@@ -8,15 +8,15 @@ struct SystemEventHUDView: View {
     var accentColor: Color {
         switch event.kind {
         case .powerConnected:
-            return Color(red: 0.22, green: 0.88, blue: 0.56)
+            return IslandTheme.green
         case .powerDisconnected:
-            return Color(red: 0.45, green: 0.78, blue: 1.0)
+            return IslandTheme.blue
         case .lowBattery:
-            return Color(red: 1.0, green: 0.36, blue: 0.38)
+            return IslandTheme.red
         case .audioDeviceChanged(_, let isBT, _, _):
-            return isBT ? Color(red: 0.32, green: 0.76, blue: 1.0) : Color.white.opacity(0.75)
+            return isBT ? IslandTheme.blue : Color.white.opacity(0.75)
         case .volume(_, let isMuted):
-            return isMuted ? Color(red: 1.0, green: 0.38, blue: 0.40) : Color.white
+            return isMuted ? IslandTheme.red : Color.white
         }
     }
 

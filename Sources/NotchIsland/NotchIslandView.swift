@@ -93,7 +93,6 @@ struct NotchIslandView: View {
 
     let onSelectTab: (IslandTab) -> Void
     let onTogglePin: () -> Void
-    let onQuit: () -> Void
     let onTextEditingActivated: () -> Void
     let onTextEditingEnded: () -> Void
     let onShelfDragOutStateChanged: (Bool) -> Void
@@ -362,6 +361,7 @@ struct NotchIslandView: View {
             if state.isShellVisible {
                 MiniTaskDockView(
                     manager: services.windowTasks,
+                    updater: services.updater,
                     isPresented: state.mode == .taskDock,
                     maxWidth: geo.taskDockMaxWidth,
                     onActivateWindow: onActivateTaskWindow,
@@ -754,8 +754,26 @@ private struct TopEarHeaderView: View {
                 .frame(width: notchWidth)
 
             HStack(spacing: 5) {
-                if let release = updater.availableRelease {
-                    Button(action: { updater.downloadAndInstall(release) }) {
+                if let ready = updater.readyRelease {
+                    Button(action: { updater.applyStagedUpdateAndRestart() }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.clockwise.circle.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("重启 v\(ready.version)")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 7.5)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(IslandTheme.greenBright)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("新版本 v\(ready.version) 已在后台下载校验完成，点击立即重启更新")
+                } else if let release = updater.availableRelease {
+                    Button(action: { updater.downloadAndStage(release, silent: false) }) {
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.system(size: 10, weight: .bold))
@@ -772,7 +790,7 @@ private struct TopEarHeaderView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help("发现新版本 v\(release.version)，点击立即下载并自动更新重启")
+                    .help("发现新版本 v\(release.version)，点击下载准备更新（下载后手动点击重启）")
                 }
 
                 Button(action: { selectionMonitor.toggleWithPrivacyConsent() }) {

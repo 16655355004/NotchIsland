@@ -311,7 +311,7 @@ private struct StatusMenuRootView: View {
     @ObservedObject private var hotKeys: HotKeyManager
     @ObservedObject private var launchAtLogin: LaunchAtLoginManager
 
-    @State private var hoveredID: String?
+    private let scrollGate = MenuScrollGate()
 
     init(
         viewModel: StatusMenuViewModel,
@@ -371,6 +371,7 @@ private struct StatusMenuRootView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
+                .background(MenuScrollGateObserver(gate: scrollGate))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -447,7 +448,6 @@ private struct StatusMenuRootView: View {
             ForEach(StatusMenuPage.allCases) { page in
                 let selected = viewModel.activePage == page
                 Button {
-                    hoveredID = nil
                     viewModel.activePage = page
                 } label: {
                     HStack(spacing: 4) {
@@ -611,14 +611,17 @@ private struct StatusMenuRootView: View {
 
         actionRow(
             id: "check-update",
-            icon: "arrow.triangle.2.circlepath",
-            iconColor: updater.availableRelease != nil ? IslandTheme.greenBright : .white.opacity(0.75),
+            icon: updater.readyRelease != nil ? "arrow.clockwise.circle.fill" : "arrow.triangle.2.circlepath",
+            iconColor: (updater.readyRelease != nil || updater.availableRelease != nil) ? IslandTheme.greenBright : .white.opacity(0.75),
             title: updateRowTitle
         ) {
-            onDismiss()
-            if let release = updater.availableRelease {
+            if updater.readyRelease != nil {
+                onDismiss()
+                updater.applyStagedUpdateAndRestart()
+            } else if let release = updater.availableRelease {
+                onDismiss()
                 notchController?.openTab(.overview, pin: true)
-                updater.downloadAndInstall(release)
+                updater.downloadAndStage(release, silent: false)
             } else {
                 updater.checkForUpdates(userInitiated: true)
             }
@@ -1057,7 +1060,7 @@ private struct StatusMenuRootView: View {
             launchAtLogin.toggle()
             viewModel.bump()
         }
-        toggleRow(id: "pref-autoupdate", icon: "arrow.triangle.2.circlepath", title: "自动检查更新", isOn: updater.autoCheckEnabled) {
+        toggleRow(id: "pref-autoupdate", icon: "arrow.triangle.2.circlepath", title: "自动下载更新（手动点击重启）", isOn: updater.autoCheckEnabled) {
             updater.autoCheckEnabled.toggle()
             viewModel.bump()
         }
@@ -1073,42 +1076,25 @@ private struct StatusMenuRootView: View {
 
             Spacer()
 
-            Button(action: onQuit) {
-                HStack(spacing: 5) {
-                    Image(systemName: "power")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("退出")
-                        .font(.system(size: 11.5, weight: .medium))
-                    Text("⌘Q")
-                        .font(.system(size: 10, weight: .regular, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-                .foregroundStyle(hoveredID == "quit" ? .white : .white.opacity(0.76))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(hoveredID == "quit" ? IslandTheme.red.opacity(0.32) : Color.white.opacity(0.06))
-                )
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering in
-                hoveredID = hovering ? "quit" : (hoveredID == "quit" ? nil : hoveredID)
-            }
+            StatusMenuQuitButton(onQuit: onQuit)
         }
     }
 
     // MARK: - Reusable Zero-Lag Row Components
     private var updateRowTitle: String {
         switch updater.status {
+        case .readyToRestart(let release):
+            return "新版本 v\(release.version) 已就绪 · 点击重启更新"
         case .available(let release):
-            return "发现新版本 v\(release.version) · 立即更新"
+            return "发现新版本 v\(release.version) · 点击下载更新"
         case .checking:
             return "正在检查更新…"
         case .downloading(let ver, let p):
-            return "正在下载 v\(ver) (\(Int((p * 100).rounded()))%)…"
+            return "正在后台下载 v\(ver) (\(Int((p * 100).rounded()))%)…"
+        case .verifying(let ver):
+            return "正在校验 v\(ver) 签名与哈希…"
         case .installing(let ver):
-            return "正在安装 v\(ver)…"
+            return "正在替换并重启至 v\(ver)…"
         case .upToDate:
             return "已是最新版本 (v\(updater.currentVersion)) ✓"
         case .failed:
@@ -1144,8 +1130,208 @@ private struct StatusMenuRootView: View {
         shortcut: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        let isHovered = hoveredID == id
-        return Button(action: action) {
+        StatusMenuActionRow(
+            icon: icon,
+            iconColor: iconColor,
+            title: title,
+            shortcut: shortcut,
+            scrollGate: scrollGate,
+            action: action
+        )
+    }
+
+    private func toggleRow(
+        id: String,
+        icon: String,
+        title: String,
+        isOn: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        StatusMenuToggleRow(
+            icon: icon,
+            title: title,
+            isOn: isOn,
+            scrollGate: scrollGate,
+            action: action
+        )
+    }
+
+    private func checkRow(
+        id: String,
+        icon: String,
+        title: String,
+        checked: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        StatusMenuCheckRow(
+            icon: icon,
+            title: title,
+            checked: checked,
+            scrollGate: scrollGate,
+            action: action
+        )
+    }
+}
+
+// MARK: - Isolated Zero-Lag Status Menu Rows & Scroll Gate
+
+@MainActor
+private final class MenuScrollGate {
+    var isScrolling: Bool = false
+}
+
+private struct MenuScrollGateObserver: NSViewRepresentable {
+    let gate: MenuScrollGate
+
+    func makeNSView(context: Context) -> MenuScrollGateNSView {
+        let view = MenuScrollGateNSView()
+        view.gate = gate
+        return view
+    }
+
+    func updateNSView(_ nsView: MenuScrollGateNSView, context: Context) {
+        nsView.gate = gate
+    }
+
+    static func dismantleNSView(_ nsView: MenuScrollGateNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+private final class MenuScrollGateNSView: NSView {
+    var gate: MenuScrollGate?
+    nonisolated(unsafe) private var scrollMonitor: Any?
+    nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
+    private weak var observedClipView: NSClipView?
+    private var settleWorkItem: DispatchWorkItem?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installObservers()
+            DispatchQueue.main.async { [weak self] in
+                self?.attachClipViewObserver()
+            }
+        } else {
+            teardown()
+        }
+    }
+
+    private func installObservers() {
+        if scrollMonitor == nil {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if let self, let win = self.window, event.window === win {
+                        self.markScrolling()
+                    }
+                }
+                return event
+            }
+        }
+        attachClipViewObserver()
+    }
+
+    private func attachClipViewObserver() {
+        guard let clipView = enclosingScrollView?.contentView, clipView !== observedClipView else { return }
+        if let obs = boundsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            boundsObserver = nil
+        }
+        observedClipView = clipView
+        clipView.postsBoundsChangedNotifications = true
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.markScrolling()
+            }
+        }
+    }
+
+    private func markScrolling() {
+        gate?.isScrolling = true
+        settleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.settleWorkItem = nil
+                self?.gate?.isScrolling = false
+            }
+        }
+        settleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.095, execute: work)
+    }
+
+    func teardown() {
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        gate?.isScrolling = false
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
+            self.scrollMonitor = nil
+        }
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+            self.boundsObserver = nil
+        }
+        observedClipView = nil
+    }
+
+    deinit {
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
+        }
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
+    }
+}
+
+private struct StatusMenuQuitButton: View {
+    let onQuit: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onQuit) {
+            HStack(spacing: 5) {
+                Image(systemName: "power")
+                    .font(.system(size: 10, weight: .semibold))
+                Text("退出")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text("⌘Q")
+                    .font(.system(size: 10, weight: .regular, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+            .foregroundStyle(isHovered ? .white : .white.opacity(0.76))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? IslandTheme.red.opacity(0.32) : Color.white.opacity(0.06))
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if isHovered != hovering { isHovered = hovering }
+        }
+    }
+}
+
+private struct StatusMenuActionRow: View {
+    let icon: String
+    let iconColor: Color
+    let title: String
+    let shortcut: String?
+    let scrollGate: MenuScrollGate
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -1176,23 +1362,26 @@ private struct StatusMenuRootView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            if hovering {
-                hoveredID = id
-            } else if hoveredID == id {
-                hoveredID = nil
+            if scrollGate.isScrolling {
+                if isHovered { isHovered = false }
+                return
             }
+            if isHovered != hovering { isHovered = hovering }
         }
     }
+}
 
-    private func toggleRow(
-        id: String,
-        icon: String,
-        title: String,
-        isOn: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = hoveredID == id
-        return Button(action: action) {
+private struct StatusMenuToggleRow: View {
+    let icon: String
+    let title: String
+    let isOn: Bool
+    let scrollGate: MenuScrollGate
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -1227,23 +1416,26 @@ private struct StatusMenuRootView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            if hovering {
-                hoveredID = id
-            } else if hoveredID == id {
-                hoveredID = nil
+            if scrollGate.isScrolling {
+                if isHovered { isHovered = false }
+                return
             }
+            if isHovered != hovering { isHovered = hovering }
         }
     }
+}
 
-    private func checkRow(
-        id: String,
-        icon: String,
-        title: String,
-        checked: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = hoveredID == id
-        return Button(action: action) {
+private struct StatusMenuCheckRow: View {
+    let icon: String
+    let title: String
+    let checked: Bool
+    let scrollGate: MenuScrollGate
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 11.5, weight: .semibold))
@@ -1273,11 +1465,11 @@ private struct StatusMenuRootView: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            if hovering {
-                hoveredID = id
-            } else if hoveredID == id {
-                hoveredID = nil
+            if scrollGate.isScrolling {
+                if isHovered { isHovered = false }
+                return
             }
+            if isHovered != hovering { isHovered = hovering }
         }
     }
 }

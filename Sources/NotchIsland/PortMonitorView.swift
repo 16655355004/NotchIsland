@@ -92,21 +92,17 @@ struct PortMonitorView: View {
                         )
                 )
             } else {
+                let portRowHeight: CGFloat = 44
+                let portRowSpacing: CGFloat = 5
+                let portTopPad: CGFloat = 2
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 5) {
+                    VStack(spacing: portRowSpacing) {
                         ForEach(filteredPorts) { entry in
                             PortEntryRow(
                                 entry: entry,
                                 isHovered: hoveredID == entry.id,
                                 isCopied: monitor.copiedPortID == entry.id,
                                 isKillArmed: armedKillID == entry.id,
-                                onHoverChanged: { hovering in
-                                    if hovering {
-                                        hoveredID = entry.id
-                                    } else if hoveredID == entry.id {
-                                        hoveredID = nil
-                                    }
-                                },
                                 onCopyURL: { monitor.copyURL(for: entry) },
                                 onOpenURL: { monitor.openURL(for: entry) },
                                 onKill: {
@@ -127,9 +123,24 @@ struct PortMonitorView: View {
                                     }
                                 }
                             )
+                            .frame(height: portRowHeight)
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, portTopPad)
+                    .background(
+                        ScrollListPointerTracker(
+                            itemCount: filteredPorts.count,
+                            rowStride: portRowHeight + portRowSpacing,
+                            topPadding: portTopPad
+                        ) { hitIndex in
+                            if let hitIndex, hitIndex >= 0, hitIndex < filteredPorts.count {
+                                let hitID = filteredPorts[hitIndex].id
+                                if hoveredID != hitID { hoveredID = hitID }
+                            } else if hoveredID != nil {
+                                hoveredID = nil
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -164,7 +175,6 @@ private struct PortEntryRow: View {
     let isHovered: Bool
     let isCopied: Bool
     let isKillArmed: Bool
-    let onHoverChanged: (Bool) -> Void
     let onCopyURL: () -> Void
     let onOpenURL: () -> Void
     let onKill: () -> Void
@@ -259,6 +269,5 @@ private struct PortEntryRow: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isHovered ? Color.white.opacity(0.10) : Color.white.opacity(0.045))
         )
-        .onHover(perform: onHoverChanged)
     }
 }

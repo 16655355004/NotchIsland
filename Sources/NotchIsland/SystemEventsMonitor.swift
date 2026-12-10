@@ -46,9 +46,15 @@ final class SystemEventsMonitor: ObservableObject {
     private let enabledKey = "com.dwh.NotchIsland.systemEventsEnabled"
 
     // Power state tracking
-    private var powerRunLoopSource: CFRunLoopSource?
+    nonisolated(unsafe) private var powerRunLoopSource: CFRunLoopSource?
     private var lastIsACPower: Bool?
     private var lastLowBatteryNotified = false
+
+    deinit {
+        if let source = powerRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+        }
+    }
 
     // CoreAudio state tracking
     private var currentOutputDeviceID: AudioDeviceID = kAudioObjectUnknown

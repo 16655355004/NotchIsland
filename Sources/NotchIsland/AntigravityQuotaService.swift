@@ -819,10 +819,6 @@ final class AntigravityQuotaService: ObservableObject {
         }
 
         let summaryDesc = (cmdData["description"] as? String) ?? ""
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoStd = ISO8601DateFormatter()
-        isoStd.formatOptions = [.withInternetDateTime]
 
         var groups: [AgyQuotaGroup] = []
 
@@ -841,7 +837,7 @@ final class AntigravityQuotaService: ObservableObject {
                     ?? 0
                 let desc = (bObj["description"] as? String) ?? ""
                 let resetStr = (bObj["reset_time"] as? String) ?? ""
-                let resetDate = isoFrac.date(from: resetStr) ?? isoStd.date(from: resetStr)
+                let resetDate = QuotaDateFormatterCache.shared.parseISO(resetStr)
 
                 buckets.append(AgyQuotaBucket(
                     id: id,
@@ -873,6 +869,8 @@ private final class QuotaDateFormatterCache: @unchecked Sendable {
     private let lock = NSLock()
     private let hmFormatter: DateFormatter
     private let mdhmFormatter: DateFormatter
+    private let isoFractional: ISO8601DateFormatter
+    private let isoStandard: ISO8601DateFormatter
 
     private init() {
         let hm = DateFormatter()
@@ -882,6 +880,21 @@ private final class QuotaDateFormatterCache: @unchecked Sendable {
         let md = DateFormatter()
         md.dateFormat = "MM/dd HH:mm"
         self.mdhmFormatter = md
+
+        let frac = ISO8601DateFormatter()
+        frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.isoFractional = frac
+
+        let std = ISO8601DateFormatter()
+        std.formatOptions = [.withInternetDateTime]
+        self.isoStandard = std
+    }
+
+    func parseISO(_ raw: String) -> Date? {
+        guard !raw.isEmpty else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return isoFractional.date(from: raw) ?? isoStandard.date(from: raw)
     }
 
     func formatHourMinute(_ date: Date) -> String {

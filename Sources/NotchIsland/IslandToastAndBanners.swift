@@ -326,12 +326,64 @@ struct UpdateStatusInlineBanner: View {
             )
             .padding(.bottom, 7)
 
+        case .verifying(let version):
+            HStack(spacing: 7) {
+                ProgressView()
+                    .scaleEffect(0.5)
+                    .frame(width: 12, height: 12)
+                Text("正在校验 SHA-256 与签名 (v\(version))…")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(IslandTheme.greenBright)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(IslandTheme.green.opacity(0.14))
+            )
+            .padding(.bottom, 7)
+
+        case .readyToRestart(let release):
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(IslandTheme.greenBright)
+                Text("新版本 v\(release.version) 已下载校验完成")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button(action: { updater.applyStagedUpdateAndRestart() }) {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("立即重启更新")
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 3.5)
+                    .background(Capsule().fill(IslandTheme.greenBright))
+                }
+                .buttonStyle(.plain)
+                .help("立即替换为 v\(release.version) 并自动重启")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(IslandTheme.green.opacity(0.16))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(IslandTheme.greenBright.opacity(0.40), lineWidth: 0.6))
+            )
+            .padding(.bottom, 7)
+
         case .installing(let version):
             HStack(spacing: 7) {
                 ProgressView()
                     .scaleEffect(0.5)
                     .frame(width: 12, height: 12)
-                Text("正在校验 SHA-256 并安装 v\(version)，稍后自动重启…")
+                Text("正在替换为 v\(version) 并重启…")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(IslandTheme.greenBright)
                 Spacer()

@@ -18,8 +18,16 @@ enum AppUpdateStatus: Equatable {
     case upToDate
     case available(AppReleaseInfo)
     case downloading(version: String, progress: Double)
+    case verifying(version: String)
+    case readyToRestart(AppReleaseInfo)
     case installing(version: String)
     case failed(String)
+}
+
+private struct StagedUpdateInfo: Sendable {
+    let release: AppReleaseInfo
+    let newAppURL: URL
+    let stageBase: URL
 }
 
 /// Zero-dependency native self-updater powered by GitHub Releases API + CryptoKit SHA-256 verification
@@ -40,6 +48,19 @@ final class AppUpdaterService: ObservableObject {
     @Published var autoCheckEnabled: Bool {
         didSet {
             UserDefaults.standard.set(autoCheckEnabled, forKey: autoCheckKey)
+            if autoCheckEnabled {
+                if scheduledCheckTimer == nil {
+                    start()
+                }
+                if case .available(let release) = status, canSelfReplaceCurrentBundle {
+                    downloadAndStage(release, silent: true)
+                }
+            } else {
+                initialCheckWorkItem?.cancel()
+                initialCheckWorkItem = nil
+                scheduledCheckTimer?.invalidate()
+                scheduledCheckTimer = nil
+            }
         }
     }
 
@@ -48,16 +69,17 @@ final class AppUpdaterService: ObservableObject {
     private let autoCheckKey = "com.dwh.NotchIsland.autoCheckUpdates"
     private let lastCheckKey = "com.dwh.NotchIsland.lastUpdateCheckTimestamp"
     private let skippedVersionKey = "com.dwh.NotchIsland.skippedUpdateVersion"
-    private let checkInterval: TimeInterval = 12 * 3600 // 12 hours to stay well below GitHub rate limits
+    private let checkInterval: TimeInterval = 2 * 3600 // 2 hours (well below GitHub unauthenticated rate limits)
 
     private var scheduledCheckTimer: Timer?
     private var initialCheckWorkItem: DispatchWorkItem?
     private var activeDownloadSession: URLSession?
     private var activeDownloadTask: URLSessionDownloadTask?
     private var downloadDelegate: ProgressDownloadDelegate?
+    private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.7"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.8"
     }
 
     var expectedBundleID: String {
@@ -66,6 +88,11 @@ final class AppUpdaterService: ObservableObject {
 
     var availableRelease: AppReleaseInfo? {
         if case .available(let info) = status { return info }
+        return nil
+    }
+
+    var readyRelease: AppReleaseInfo? {
+        if case .readyToRestart(let info) = status { return info }
         return nil
     }
 
@@ -84,12 +111,13 @@ final class AppUpdaterService: ObservableObject {
         } else {
             self.autoCheckEnabled = UserDefaults.standard.bool(forKey: autoCheckKey)
         }
+        Self.cleanupStaleUpdateDirectories()
     }
 
     func start() {
         guard autoCheckEnabled else { return }
 
-        // Check once 8 seconds after launch if >= 12h elapsed since last check
+        // Check once 8 seconds after launch if >= 2h elapsed since last check
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 self?.checkForUpdatesIfDue()
@@ -98,8 +126,8 @@ final class AppUpdaterService: ObservableObject {
         initialCheckWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
 
-        // Periodic check every 6 hours (internally gated by 12h interval)
-        let timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+        // Periodic check every 2 hours
+        let timer = Timer.scheduledTimer(withTimeInterval: 2 * 3600, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.checkForUpdatesIfDue()
             }
@@ -135,8 +163,13 @@ final class AppUpdaterService: ObservableObject {
 
     func checkForUpdates(userInitiated: Bool) {
         switch status {
-        case .checking, .downloading, .installing:
+        case .checking, .downloading, .verifying, .installing:
             return
+        case .readyToRestart(let stagedRelease):
+            // Already downloaded & verified the latest version; if user manually clicked check,
+            // keep it ready unless a newer release exists.
+            if !userInitiated { return }
+            _ = stagedRelease
         default:
             break
         }
@@ -157,12 +190,24 @@ final class AppUpdaterService: ObservableObject {
                 switch result {
                 case .success(let release):
                     if Self.isVersion(release.version, newerThan: currentVer) {
+                        // Already staged this exact version — restore readyToRestart immediately
+                        if let staged = self.stagedUpdate,
+                           staged.release.version == release.version,
+                           FileManager.default.fileExists(atPath: staged.newAppURL.path) {
+                            self.status = .readyToRestart(staged.release)
+                            return
+                        }
+
                         if !userInitiated && skippedVer == release.version {
                             self.status = .idle
+                        } else if self.autoCheckEnabled && self.canSelfReplaceCurrentBundle {
+                            // Automatically download & verify in background; wait for user to click Restart
+                            self.downloadAndStage(release, silent: !userInitiated)
                         } else {
                             self.status = .available(release)
                         }
                     } else {
+                        self.clearStagedUpdate()
                         self.status = userInitiated ? .upToDate : .idle
                         if userInitiated {
                             Task { [weak self] in
@@ -175,7 +220,9 @@ final class AppUpdaterService: ObservableObject {
                     }
 
                 case .failure(let message):
-                    if userInitiated {
+                    if let staged = self.stagedUpdate, FileManager.default.fileExists(atPath: staged.newAppURL.path) {
+                        self.status = .readyToRestart(staged.release)
+                    } else if userInitiated {
                         self.status = .failed(message)
                     } else if case .checking = self.status {
                         self.status = .idle
@@ -185,20 +232,34 @@ final class AppUpdaterService: ObservableObject {
         }
     }
 
-    func downloadAndInstall(_ release: AppReleaseInfo) {
+    /// Downloads, verifies (SHA-256 + Bundle ID + codesign + Team ID), and stages the update
+    /// without restarting automatically — transitions to `.readyToRestart` for manual one-click restart.
+    func downloadAndStage(_ release: AppReleaseInfo, silent: Bool = false) {
+        if let staged = stagedUpdate,
+           staged.release.version == release.version,
+           FileManager.default.fileExists(atPath: staged.newAppURL.path) {
+            status = .readyToRestart(staged.release)
+            return
+        }
+
         guard canSelfReplaceCurrentBundle else {
-            NSWorkspace.shared.open(release.htmlURL)
-            status = .failed("当前运行位置不支持原地替换，已打开下载页")
+            if !silent {
+                NSWorkspace.shared.open(release.htmlURL)
+                status = .failed("当前运行位置不支持原地替换，已打开下载页")
+            } else {
+                status = .available(release)
+            }
             return
         }
 
         guard ShellSecurity.isTrustedGitHubReleaseURL(release.zipDownloadURL),
               let shaURL = release.sha256DownloadURL,
               ShellSecurity.isTrustedGitHubReleaseURL(shaURL) else {
-            status = .failed("更新来源或校验文件不安全，已中止下载")
+            status = silent ? .available(release) : .failed("更新来源或校验文件不安全，已中止下载")
             return
         }
 
+        clearStagedUpdate()
         status = .downloading(version: release.version, progress: 0.02)
 
         let stageBase = FileManager.default.temporaryDirectory
@@ -226,16 +287,16 @@ final class AppUpdaterService: ObservableObject {
 
                     if let error {
                         try? FileManager.default.removeItem(at: stageBase)
-                        self.status = .failed("下载更新失败：\(error.localizedDescription)")
+                        self.status = silent ? .available(release) : .failed("下载更新失败：\(error.localizedDescription)")
                         return
                     }
                     guard let savedZipURL else {
                         try? FileManager.default.removeItem(at: stageBase)
-                        self.status = .failed("下载文件为空")
+                        self.status = silent ? .available(release) : .failed("下载文件为空")
                         return
                     }
 
-                    self.verifyAndApplyUpdate(release: release, localZipURL: savedZipURL, stageBase: stageBase)
+                    self.verifyAndStageUpdate(release: release, localZipURL: savedZipURL, stageBase: stageBase, silent: silent)
                 }
             }
         )
@@ -250,14 +311,13 @@ final class AppUpdaterService: ObservableObject {
         task.resume()
     }
 
-    private func verifyAndApplyUpdate(release: AppReleaseInfo, localZipURL: URL, stageBase: URL) {
-        status = .installing(version: release.version)
+    private func verifyAndStageUpdate(release: AppReleaseInfo, localZipURL: URL, stageBase: URL, silent: Bool) {
+        status = .verifying(version: release.version)
 
         let targetAppPath = Bundle.main.bundlePath
         let expectedBID = expectedBundleID
-        let currentPID = ProcessInfo.processInfo.processIdentifier
 
-        Task.detached(priority: .userInitiated) {
+        Task.detached(priority: .utility) {
             do {
                 // 1. Mandatory SHA-256 verification (fail closed if missing or mismatched)
                 guard let shaURL = release.sha256DownloadURL,
@@ -300,9 +360,54 @@ final class AppUpdaterService: ObservableObject {
 
                 try Self.verifyCodeSignature(newAppURL: newAppURL, currentAppPath: targetAppPath)
 
-                // 4. Launch detached atomic swap-and-relaunch helper script (0o700)
-                let scriptURL = stageBase.appendingPathComponent("apply_update.sh")
-                let backupPath = stageBase.appendingPathComponent("NotchIsland-backup.app").path
+                // Remove downloaded ZIP to save disk space; keep verified extracted `.app` ready for instant swap
+                try? FileManager.default.removeItem(at: localZipURL)
+
+                let staged = StagedUpdateInfo(release: release, newAppURL: newAppURL, stageBase: stageBase)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.stagedUpdate = staged
+                    self.status = .readyToRestart(release)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: stageBase)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.status = silent ? .available(release) : .failed("更新校验失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// Invoked explicitly by the user clicking "重启更新": re-verifies the staged bundle signature
+    /// immediately before atomic swap and relaunches into the new version.
+    func applyStagedUpdateAndRestart() {
+        guard let staged = stagedUpdate else {
+            if let release = availableRelease {
+                downloadAndStage(release, silent: false)
+            }
+            return
+        }
+
+        guard FileManager.default.fileExists(atPath: staged.newAppURL.path) else {
+            let release = staged.release
+            clearStagedUpdate()
+            downloadAndStage(release, silent: false)
+            return
+        }
+
+        status = .installing(version: staged.release.version)
+
+        let targetAppPath = Bundle.main.bundlePath
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                // Re-verify code signature right before swap to eliminate any local staging tampering window
+                try Self.verifyCodeSignature(newAppURL: staged.newAppURL, currentAppPath: targetAppPath)
+
+                let scriptURL = staged.stageBase.appendingPathComponent("apply_update.sh")
+                let backupPath = staged.stageBase.appendingPathComponent("NotchIsland-backup.app").path
                 let scriptContent = """
                 #!/bin/sh
                 set -e
@@ -346,26 +451,41 @@ final class AppUpdaterService: ObservableObject {
                     scriptURL.path,
                     "\(currentPID)",
                     targetAppPath,
-                    newAppURL.path,
+                    staged.newAppURL.path,
                     backupPath,
-                    stageBase.path
+                    staged.stageBase.path
                 ]
                 launcher.standardInput = FileHandle.nullDevice
                 launcher.standardOutput = FileHandle.nullDevice
                 launcher.standardError = FileHandle.nullDevice
                 try launcher.run()
 
-                // Terminate current instance cleanly so helper script swaps & relaunches
                 await MainActor.run { [weak self] in
                     self?.onBeforeRelaunchTerminate?()
                     NSApp.terminate(nil)
                 }
             } catch {
-                try? FileManager.default.removeItem(at: stageBase)
                 await MainActor.run { [weak self] in
-                    self?.status = .failed("更新失败：\(error.localizedDescription)")
+                    self?.clearStagedUpdate()
+                    self?.status = .failed("重启替换失败：\(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    private func clearStagedUpdate() {
+        if let staged = stagedUpdate {
+            try? FileManager.default.removeItem(at: staged.stageBase)
+            stagedUpdate = nil
+        }
+    }
+
+    nonisolated private static func cleanupStaleUpdateDirectories() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        guard let entries = try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil) else { return }
+        for url in entries where url.lastPathComponent.hasPrefix("NotchIslandUpdate-") {
+            try? fm.removeItem(at: url)
         }
     }
 

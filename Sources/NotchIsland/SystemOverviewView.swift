@@ -422,21 +422,17 @@ private struct TopAppsMemoryListView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .islandGlassCard(cornerRadius: 12)
         } else {
+            let memRowHeight: CGFloat = 38
+            let memRowSpacing: CGFloat = 4
+            let memTopPad: CGFloat = 2
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 4) {
+                VStack(spacing: memRowSpacing) {
                     ForEach(metrics.topApps) { app in
                         AppMemoryRowView(
                             app: app,
                             icon: metrics.icon(for: app),
                             isHovered: hoveredID == app.id,
                             isQuitArmed: armedQuitID == app.id,
-                            onHoverChanged: { hovering in
-                                if hovering {
-                                    hoveredID = app.id
-                                } else if hoveredID == app.id {
-                                    hoveredID = nil
-                                }
-                            },
                             onQuit: {
                                 if armedQuitID == app.id {
                                     disarmTask?.cancel()
@@ -455,9 +451,24 @@ private struct TopAppsMemoryListView: View {
                                 }
                             }
                         )
+                        .frame(height: memRowHeight)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, memTopPad)
+                .background(
+                    ScrollListPointerTracker(
+                        itemCount: metrics.topApps.count,
+                        rowStride: memRowHeight + memRowSpacing,
+                        topPadding: memTopPad
+                    ) { hitIndex in
+                        if let hitIndex, hitIndex >= 0, hitIndex < metrics.topApps.count {
+                            let hitID = metrics.topApps[hitIndex].id
+                            if hoveredID != hitID { hoveredID = hitID }
+                        } else if hoveredID != nil {
+                            hoveredID = nil
+                        }
+                    }
+                )
             }
         }
     }
@@ -468,7 +479,6 @@ private struct AppMemoryRowView: View {
     let icon: NSImage
     let isHovered: Bool
     let isQuitArmed: Bool
-    let onHoverChanged: (Bool) -> Void
     let onQuit: () -> Void
 
     private var barColor: Color {
@@ -503,13 +513,11 @@ private struct AppMemoryRowView: View {
                     }
                 }
 
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.08))
-                        Capsule()
-                            .fill(barColor)
-                            .frame(width: max(4, proxy.size.width * min(app.ratio * 2.2, 1.0)))
-                    }
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08))
+                    Capsule()
+                        .fill(barColor)
+                        .scaleEffect(x: max(0.04, min(app.ratio * 2.2, 1.0)), y: 1.0, anchor: .leading)
                 }
                 .frame(height: 3)
             }
@@ -565,6 +573,5 @@ private struct AppMemoryRowView: View {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(isHovered ? IslandTheme.rowHoverFill : IslandTheme.rowFill)
         )
-        .onHover(perform: onHoverChanged)
     }
 }

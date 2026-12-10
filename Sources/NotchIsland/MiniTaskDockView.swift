@@ -6,10 +6,13 @@ import SwiftUI
 /// and a silky staggered spring entrance animation.
 struct MiniTaskDockView: View {
     @ObservedObject var manager: WindowTaskManager
+    @ObservedObject var updater: AppUpdaterService
     let isPresented: Bool
     let maxWidth: CGFloat
     let onActivateWindow: (DesktopWindowItem) -> Void
     let onExpandFullIsland: () -> Void
+
+    @State private var hoveredID: UInt64?
 
     private let cardWidth: CGFloat = 110
     private let cardHeight: CGFloat = 76
@@ -72,6 +75,23 @@ struct MiniTaskDockView: View {
                 }
 
                 Spacer(minLength: 8)
+
+                if let ready = updater.readyRelease {
+                    Button(action: { updater.applyStagedUpdateAndRestart() }) {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "arrow.clockwise.circle.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("重启 v\(ready.version)")
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(IslandTheme.greenBright))
+                    }
+                    .buttonStyle(.plain)
+                    .help("新版本 v\(ready.version) 已自动下载校验完成，点击立即重启更新")
+                }
 
                 Button(action: { manager.refresh() }) {
                     Image(systemName: "arrow.clockwise")
@@ -152,7 +172,8 @@ struct MiniTaskDockView: View {
     }
 
     private var gridContent: some View {
-        VStack(alignment: .leading, spacing: gridSpacing) {
+        let topPad: CGFloat = 3
+        return VStack(alignment: .leading, spacing: gridSpacing) {
             ForEach(Array(rowSlices.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: gridSpacing) {
                     ForEach(row, id: \.item.id) { entry in
@@ -161,6 +182,7 @@ struct MiniTaskDockView: View {
                             appIcon: manager.icon(for: entry.item),
                             index: entry.index,
                             isPresented: isPresented,
+                            isHovered: hoveredID == entry.item.id,
                             width: cardWidth,
                             height: cardHeight,
                             onSelect: { onActivateWindow(entry.item) },
@@ -172,7 +194,24 @@ struct MiniTaskDockView: View {
             }
         }
         .padding(.horizontal, horizontalPadding)
-        .padding(.vertical, 3)
+        .padding(.vertical, topPad)
+        .background(
+            ScrollGridPointerTracker(
+                itemCount: manager.windows.count,
+                columns: columnCount,
+                rowStride: cardHeight + gridSpacing,
+                columnSpacing: gridSpacing,
+                horizontalPadding: horizontalPadding,
+                topPadding: topPad
+            ) { hitIndex in
+                if let hitIndex, hitIndex >= 0, hitIndex < manager.windows.count {
+                    let hitID = manager.windows[hitIndex].id
+                    if hoveredID != hitID { hoveredID = hitID }
+                } else if hoveredID != nil {
+                    hoveredID = nil
+                }
+            }
+        )
     }
 }
 
@@ -181,13 +220,12 @@ private struct MiniWindowIconTile: View {
     let appIcon: NSImage
     let index: Int
     let isPresented: Bool
+    let isHovered: Bool
     let width: CGFloat
     let height: CGFloat
     let onSelect: () -> Void
     let onHideApp: () -> Void
     let onCloseWindow: () -> Void
-
-    @State private var isHovered: Bool = false
 
     private var staggerDelay: Double {
         min(Double(index) * 0.018, 0.14)
@@ -261,10 +299,7 @@ private struct MiniWindowIconTile: View {
                 : .easeOut(duration: 0.14),
             value: isPresented
         )
-        .animation(.spring(response: 0.18, dampingFraction: 0.76), value: isHovered)
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .animation(.spring(response: 0.16, dampingFraction: 0.78), value: isHovered)
         .help(item.subtitle != nil ? "\(item.appName) — \(item.displayTitle)" : item.appName)
         .contextMenu {
             Button("切换至「\(item.appName)」") {

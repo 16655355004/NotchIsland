@@ -239,16 +239,40 @@ struct QuickAppsView: View {
             }
             .padding(.horizontal, 2)
 
-            // Scrollable 4-column app launcher grid
+            // Scrollable 4-column app launcher grid with zero-lag AppKit grid pointer tracking
+            let tileHeight: CGFloat = 72
+            let gridSpacing: CGFloat = 8
+            let topPad: CGFloat = 2
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: columns, spacing: 8) {
+                LazyVGrid(columns: columns, spacing: gridSpacing) {
                     ForEach(store.apps) { item in
                         appTile(item)
+                            .frame(height: tileHeight)
                     }
 
                     addTile
+                        .frame(height: tileHeight)
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, topPad)
+                .background(
+                    ScrollGridPointerTracker(
+                        itemCount: store.apps.count + 1,
+                        columns: 4,
+                        rowStride: tileHeight + gridSpacing,
+                        columnSpacing: gridSpacing,
+                        horizontalPadding: 0,
+                        topPadding: topPad
+                    ) { hitIndex in
+                        if let hitIndex, hitIndex >= 0, hitIndex < store.apps.count {
+                            let hitID = store.apps[hitIndex].id
+                            if hoveredID != hitID { hoveredID = hitID }
+                        } else if hitIndex == store.apps.count {
+                            if hoveredID != "__add__" { hoveredID = "__add__" }
+                        } else if hoveredID != nil {
+                            hoveredID = nil
+                        }
+                    }
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -320,13 +344,6 @@ struct QuickAppsView: View {
                 .help("移除「\(item.name)」")
             }
         }
-        .onHover { hovering in
-            if hovering {
-                hoveredID = item.id
-            } else if hoveredID == item.id {
-                hoveredID = nil
-            }
-        }
         .contextMenu {
             Button("打开 \(item.name)") {
                 store.launch(item)
@@ -372,13 +389,6 @@ struct QuickAppsView: View {
             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { hovering in
-            if hovering {
-                hoveredID = "__add__"
-            } else if hoveredID == "__add__" {
-                hoveredID = nil
-            }
-        }
         .help("从应用程序文件夹添加常用 App")
     }
 }

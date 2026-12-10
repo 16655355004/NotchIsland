@@ -212,3 +212,371 @@ private final class HorizontalWheelHookView: NSView {
         }
     }
 }
+
+/// Zero-lag AppKit coordinate pointer tracker for scrollable vertical lists.
+/// Replaces per-row SwiftUI `.onHover` modifiers that cause NSTrackingArea & full-view re-render storms
+/// inside non-activating panels under 120Hz smooth scrolling.
+struct ScrollListPointerTracker: NSViewRepresentable {
+    let itemCount: Int
+    let rowStride: CGFloat
+    let topPadding: CGFloat
+    var suppressDuringScroll: Bool = true
+    let onHitIndexChanged: (Int?) -> Void
+
+    func makeNSView(context: Context) -> ScrollPointerTrackerNSView {
+        let view = ScrollPointerTrackerNSView()
+        view.configure(
+            itemCount: itemCount,
+            columns: 1,
+            rowStride: rowStride,
+            columnSpacing: 0,
+            horizontalPadding: 0,
+            topPadding: topPadding,
+            suppressDuringScroll: suppressDuringScroll,
+            onHitIndexChanged: onHitIndexChanged
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: ScrollPointerTrackerNSView, context: Context) {
+        nsView.configure(
+            itemCount: itemCount,
+            columns: 1,
+            rowStride: rowStride,
+            columnSpacing: 0,
+            horizontalPadding: 0,
+            topPadding: topPadding,
+            suppressDuringScroll: suppressDuringScroll,
+            onHitIndexChanged: onHitIndexChanged
+        )
+    }
+
+    static func dismantleNSView(_ nsView: ScrollPointerTrackerNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+/// Zero-lag AppKit coordinate pointer tracker for scrollable 2D grids (MiniTaskDock / QuickApps).
+struct ScrollGridPointerTracker: NSViewRepresentable {
+    let itemCount: Int
+    let columns: Int
+    let rowStride: CGFloat
+    let columnSpacing: CGFloat
+    let horizontalPadding: CGFloat
+    let topPadding: CGFloat
+    var suppressDuringScroll: Bool = true
+    let onHitIndexChanged: (Int?) -> Void
+
+    func makeNSView(context: Context) -> ScrollPointerTrackerNSView {
+        let view = ScrollPointerTrackerNSView()
+        view.configure(
+            itemCount: itemCount,
+            columns: columns,
+            rowStride: rowStride,
+            columnSpacing: columnSpacing,
+            horizontalPadding: horizontalPadding,
+            topPadding: topPadding,
+            suppressDuringScroll: suppressDuringScroll,
+            onHitIndexChanged: onHitIndexChanged
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: ScrollPointerTrackerNSView, context: Context) {
+        nsView.configure(
+            itemCount: itemCount,
+            columns: columns,
+            rowStride: rowStride,
+            columnSpacing: columnSpacing,
+            horizontalPadding: horizontalPadding,
+            topPadding: topPadding,
+            suppressDuringScroll: suppressDuringScroll,
+            onHitIndexChanged: onHitIndexChanged
+        )
+    }
+
+    static func dismantleNSView(_ nsView: ScrollPointerTrackerNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+final class ScrollPointerTrackerNSView: NSView {
+    private var itemCount: Int = 0
+    private var columns: Int = 1
+    private var rowStride: CGFloat = 40
+    private var columnSpacing: CGFloat = 0
+    private var horizontalPadding: CGFloat = 0
+    private var topPadding: CGFloat = 0
+    private var suppressDuringScroll: Bool = true
+    private var onHitIndexChanged: ((Int?) -> Void)?
+
+    private var trackingArea: NSTrackingArea?
+    nonisolated(unsafe) private var localMonitor: Any?
+    nonisolated(unsafe) private var globalMonitor: Any?
+    nonisolated(unsafe) private var scrollBoundsObserver: NSObjectProtocol?
+    private weak var observedClipView: NSClipView?
+
+    private var lastReportedIndex: Int?
+    private var hasReportedOnce = false
+    private var isScrollSuppressed = false
+    private var scrollSettleWorkItem: DispatchWorkItem?
+    private var lastMouseScreenLocation: NSPoint = .zero
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(
+        itemCount: Int,
+        columns: Int,
+        rowStride: CGFloat,
+        columnSpacing: CGFloat,
+        horizontalPadding: CGFloat,
+        topPadding: CGFloat,
+        suppressDuringScroll: Bool,
+        onHitIndexChanged: @escaping (Int?) -> Void
+    ) {
+        let countChanged = self.itemCount != itemCount || self.columns != columns
+        self.itemCount = itemCount
+        self.columns = max(1, columns)
+        self.rowStride = rowStride
+        self.columnSpacing = columnSpacing
+        self.horizontalPadding = horizontalPadding
+        self.topPadding = topPadding
+        self.suppressDuringScroll = suppressDuringScroll
+        self.onHitIndexChanged = onHitIndexChanged
+        if countChanged && !isScrollSuppressed {
+            DispatchQueue.main.async { [weak self] in
+                self?.recomputeHitIndex(forceNotify: false)
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installMonitors()
+            attachScrollObserverIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                self?.attachScrollObserverIfNeeded()
+                self?.recomputeHitIndex(forceNotify: false)
+            }
+        } else {
+            teardown()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea {
+            removeTrackingArea(trackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+        attachScrollObserverIfNeeded()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if !isScrollSuppressed {
+            recomputeHitIndex(forceNotify: false)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        handlePointerMoved()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        reportIndex(nil)
+    }
+
+    private func handlePointerMoved() {
+        let pt = NSEvent.mouseLocation
+        let movedEnough = abs(pt.x - lastMouseScreenLocation.x) > 1.5 || abs(pt.y - lastMouseScreenLocation.y) > 1.5
+        lastMouseScreenLocation = pt
+        if isScrollSuppressed && !movedEnough {
+            return
+        }
+        if movedEnough && isScrollSuppressed {
+            isScrollSuppressed = false
+            scrollSettleWorkItem?.cancel()
+            scrollSettleWorkItem = nil
+        }
+        recomputeHitIndex(forceNotify: false)
+    }
+
+    private func handleScrollActivity() {
+        if !suppressDuringScroll {
+            recomputeHitIndex(forceNotify: false)
+            return
+        }
+        isScrollSuppressed = true
+        scrollSettleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.scrollSettleWorkItem = nil
+                self.isScrollSuppressed = false
+                self.recomputeHitIndex(forceNotify: false)
+            }
+        }
+        scrollSettleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.085, execute: work)
+    }
+
+    func recomputeHitIndex(forceNotify: Bool) {
+        guard let window, window.isVisible, itemCount > 0, rowStride > 0 else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let screenPt = NSEvent.mouseLocation
+        let winPt = window.convertPoint(fromScreen: screenPt)
+        let localPt = convert(winPt, from: nil)
+
+        guard visibleRect.contains(localPt) else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let adjustedY = localPt.y - topPadding
+        guard adjustedY >= 0 else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let row = Int(floor(adjustedY / rowStride))
+        guard row >= 0 else {
+            reportIndex(nil, force: forceNotify)
+            return
+        }
+
+        let idx: Int
+        if columns == 1 {
+            idx = row
+        } else {
+            let contentWidth = bounds.width - horizontalPadding * 2
+            guard contentWidth > 1 else {
+                reportIndex(nil, force: forceNotify)
+                return
+            }
+            let adjustedX = localPt.x - horizontalPadding
+            guard adjustedX >= 0, adjustedX <= contentWidth else {
+                reportIndex(nil, force: forceNotify)
+                return
+            }
+            let colStride = (contentWidth + columnSpacing) / CGFloat(columns)
+            guard colStride > 0 else {
+                reportIndex(nil, force: forceNotify)
+                return
+            }
+            let col = Int(floor(adjustedX / colStride))
+            guard col >= 0, col < columns else {
+                reportIndex(nil, force: forceNotify)
+                return
+            }
+            idx = row * columns + col
+        }
+
+        if idx >= 0 && idx < itemCount {
+            reportIndex(idx, force: forceNotify)
+        } else {
+            reportIndex(nil, force: forceNotify)
+        }
+    }
+
+    private func reportIndex(_ index: Int?, force: Bool = false) {
+        if !force && hasReportedOnce && index == lastReportedIndex {
+            return
+        }
+        hasReportedOnce = true
+        lastReportedIndex = index
+        onHitIndexChanged?(index)
+    }
+
+    private func installMonitors() {
+        if localMonitor == nil {
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .scrollWheel]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if event.type == .scrollWheel {
+                        self?.handleScrollActivity()
+                    } else {
+                        self?.handlePointerMoved()
+                    }
+                }
+                return event
+            }
+        }
+        if globalMonitor == nil {
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .scrollWheel]) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if event.type == .scrollWheel {
+                        self?.handleScrollActivity()
+                    } else {
+                        self?.handlePointerMoved()
+                    }
+                }
+            }
+        }
+    }
+
+    private func attachScrollObserverIfNeeded() {
+        guard let clipView = enclosingScrollView?.contentView, clipView !== observedClipView else {
+            return
+        }
+        if let obs = scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            scrollBoundsObserver = nil
+        }
+        observedClipView = clipView
+        clipView.postsBoundsChangedNotifications = true
+        scrollBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleScrollActivity()
+            }
+        }
+    }
+
+    func teardown() {
+        scrollSettleWorkItem?.cancel()
+        scrollSettleWorkItem = nil
+        isScrollSuppressed = false
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
+        }
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+            self.globalMonitor = nil
+        }
+        if let scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(scrollBoundsObserver)
+            self.scrollBoundsObserver = nil
+        }
+        observedClipView = nil
+    }
+
+    deinit {
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+        }
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+        }
+        if let scrollBoundsObserver {
+            NotificationCenter.default.removeObserver(scrollBoundsObserver)
+        }
+    }
+}
