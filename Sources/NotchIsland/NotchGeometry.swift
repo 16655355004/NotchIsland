@@ -34,6 +34,12 @@ struct NotchGeometry: Equatable {
     let expandedWidth: CGFloat = 588
     let expandedHeight: CGFloat = 392
 
+    // Floating Mini Task Dock dimensions (sits directly beneath the physical notch without expanding the island)
+    let taskDockMaxWidth: CGFloat = 608
+    let taskDockTopGap: CGFloat = 8
+    let taskDockSingleRowHeight: CGFloat = 132
+    let taskDockTwoRowHeight: CGFloat = 218
+
     // Compact Live Activity Notch Ears dimensions (ultra-slim ears flanking physical camera notch)
     var liveActivityWidth: CGFloat { notchWidth + 84 }
     var liveActivityTimerWidth: CGFloat { notchWidth + 108 }
@@ -55,7 +61,7 @@ struct NotchGeometry: Equatable {
     let horizontalShadowPad: CGFloat = 22
     let bottomShadowPad: CGFloat = 28
 
-    var panelWidth: CGFloat { expandedWidth + horizontalShadowPad * 2 }
+    var panelWidth: CGFloat { max(expandedWidth, taskDockMaxWidth) + horizontalShadowPad * 2 }
     var panelHeight: CGFloat { expandedHeight + bottomShadowPad }
 
     var panelFrame: NSRect {
@@ -89,6 +95,19 @@ struct NotchGeometry: Equatable {
             y: screenFrame.maxY - toastHeight - margin,
             width: toastWidth + margin * 2,
             height: toastHeight + margin + 24
+        )
+    }
+
+    /// Hit zone while showing floating Mini Task Dock beneath the notch (bridges seamlessly from top bezel)
+    func taskDockHitRect(windowCount: Int) -> NSRect {
+        let margin: CGFloat = 14
+        let dockHeight = windowCount > 5 ? taskDockTwoRowHeight : taskDockSingleRowHeight
+        let totalHeight = max(notchHeight, 34) + taskDockTopGap + dockHeight
+        return NSRect(
+            x: screenFrame.midX - taskDockMaxWidth / 2 - margin,
+            y: screenFrame.maxY - totalHeight - margin,
+            width: taskDockMaxWidth + margin * 2,
+            height: totalHeight + margin + 24
         )
     }
 

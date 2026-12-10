@@ -57,7 +57,7 @@ final class AppUpdaterService: ObservableObject {
     private var downloadDelegate: ProgressDownloadDelegate?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.6"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.7"
     }
 
     var expectedBundleID: String {

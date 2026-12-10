@@ -29,6 +29,7 @@ enum IslandMode: Equatable {
     case liveActivity
     case systemHUD
     case toast
+    case taskDock
     case expanded
 }
 
@@ -129,12 +130,21 @@ final class NotchPanelController: NSObject {
         }
     }
 
+    /// When enabled, hovering over the notch keeps the Dynamic Island collapsed and floats
+    /// the live Mini Task Window Dock directly beneath the notch instead.
+    var preferTaskWindowDock: Bool {
+        didSet {
+            UserDefaults.standard.set(preferTaskWindowDock, forKey: preferTaskDockKey)
+        }
+    }
+
     private let liveAnimKey = "com.dwh.NotchIsland.liveNotchAnimationEnabled"
     private let liveAnimStyleKey = "com.dwh.NotchIsland.liveAnimationStyle"
     private let displayModeKey = "com.dwh.NotchIsland.displayPlacementMode"
     private let hoverDelayKey = "com.dwh.NotchIsland.hoverDelayEnabled"
     private let fullscreenPauseKey = "com.dwh.NotchIsland.pauseHoverInFullscreen"
     private let defaultTabKey = "com.dwh.NotchIsland.defaultTab"
+    private let preferTaskDockKey = "com.dwh.NotchIsland.preferTaskWindowDock"
     private var panel: NonActivatingNotchPanel?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -209,6 +219,7 @@ final class NotchPanelController: NSObject {
             resolvedDefaultTab = .agy
         }
         self.defaultTab = resolvedDefaultTab
+        self.preferTaskWindowDock = UserDefaults.standard.bool(forKey: preferTaskDockKey)
 
         self.services = services
         self.state = IslandState(
@@ -595,7 +606,7 @@ final class NotchPanelController: NSObject {
 
     // MARK: - Native System Live Events HUD (Charging / Audio / Volume)
     func presentSystemHUD(_ event: SystemHUDEvent) {
-        guard state.mode != .expanded else { return }
+        guard state.mode != .expanded && state.mode != .taskDock else { return }
 
         if state.mode == .toast {
             if case .volume = event.kind {
@@ -936,6 +947,14 @@ final class NotchPanelController: NSObject {
             onAfterQuickAppPicker: { [weak self] in
                 guard let self else { return }
                 self.isPresentingModalPanel = false
+            },
+            onActivateTaskWindow: { [weak self] item in
+                guard let self else { return }
+                self.services.windowTasks.activate(item)
+                self.collapse()
+            },
+            onExpandFromTaskDock: { [weak self] in
+                self?.expand()
             }
         )
 
@@ -1019,9 +1038,9 @@ final class NotchPanelController: NSObject {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let chars = event.charactersIgnoringModifiers
             let consumed = MainActor.assumeIsolated { () -> Bool in
-                guard let self, self.state.mode == .expanded else { return false }
+                guard let self, self.state.mode == .expanded || self.state.mode == .taskDock else { return false }
 
-                // Esc -> collapse island (unless an NSTextView is actively composing IME)
+                // Esc -> collapse island or mini task dock (unless an NSTextView is actively composing IME)
                 if keyCode == 53 {
                     if let tv = self.panel?.firstResponder as? NSTextView, tv.hasMarkedText() {
                         return false
@@ -1030,6 +1049,8 @@ final class NotchPanelController: NSObject {
                     self.collapse()
                     return true
                 }
+
+                guard self.state.mode == .expanded else { return false }
 
                 // Cmd+1..6 -> instant tab switching
                 if flags == .command, let chars {
@@ -1184,6 +1205,7 @@ final class NotchPanelController: NSObject {
     private func handleMouseLocation(_ location: NSPoint) {
         if displayPlacementMode == .followMouseScreen,
            state.mode != .expanded,
+           state.mode != .taskDock,
            !state.geometry.screenFrame.contains(location) {
             repositionForCurrentScreen(mouseLocation: location)
         }
@@ -1202,6 +1224,16 @@ final class NotchPanelController: NSObject {
                     }
                     scheduleCollapse()
                 }
+            }
+
+        case .taskDock:
+            if state.geometry.taskDockHitRect(windowCount: services.windowTasks.windows.count).contains(location) {
+                if closeDelayWorkItem != nil {
+                    closeDelayWorkItem?.cancel()
+                    closeDelayWorkItem = nil
+                }
+            } else if !isDraggingOutFromShelf {
+                scheduleCollapse()
             }
 
         case .toast:
@@ -1225,7 +1257,11 @@ final class NotchPanelController: NSObject {
     private func scheduleHoverExpand() {
         if !hoverDelayEnabled {
             if !isFullscreenAppCoveringCurrentScreen() {
-                expand()
+                if preferTaskWindowDock {
+                    openTaskDock()
+                } else {
+                    expand()
+                }
             }
             return
         }
@@ -1236,10 +1272,15 @@ final class NotchPanelController: NSObject {
                 self.openDelayWorkItem = nil
                 if !self.isStatusMenuOpen
                     && self.state.mode != .expanded
+                    && self.state.mode != .taskDock
                     && NSEvent.pressedMouseButtons == 0
                     && self.state.geometry.collapsedTriggerRect.contains(NSEvent.mouseLocation)
                     && !self.isFullscreenAppCoveringCurrentScreen() {
-                    self.expand()
+                    if self.preferTaskWindowDock {
+                        self.openTaskDock()
+                    } else {
+                        self.expand()
+                    }
                 }
             }
         }
@@ -1254,8 +1295,8 @@ final class NotchPanelController: NSObject {
 
     private func scheduleCollapse() {
         guard closeDelayWorkItem == nil,
-              state.mode == .expanded,
-              !state.isPinned,
+              state.mode == .expanded || state.mode == .taskDock,
+              !(state.mode == .expanded && state.isPinned),
               !isPresentingModalPanel,
               !isDraggingOutFromShelf,
               !shouldKeepOpenForTextEditing else {
@@ -1265,17 +1306,55 @@ final class NotchPanelController: NSObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.closeDelayWorkItem = nil
-                if !self.state.isPinned
+                let stillInside: Bool
+                if self.state.mode == .taskDock {
+                    stillInside = self.state.geometry.taskDockHitRect(windowCount: self.services.windowTasks.windows.count).contains(NSEvent.mouseLocation)
+                } else {
+                    stillInside = self.state.geometry.expandedHitRect.contains(NSEvent.mouseLocation)
+                }
+                if !(self.state.mode == .expanded && self.state.isPinned)
                     && !self.isPresentingModalPanel
                     && !self.isDraggingOutFromShelf
                     && !self.shouldKeepOpenForTextEditing
-                    && !self.state.geometry.expandedHitRect.contains(NSEvent.mouseLocation) {
+                    && !stillInside {
                     self.collapse()
                 }
             }
         }
         closeDelayWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
+    }
+
+    func openTaskDock() {
+        openDelayWorkItem?.cancel()
+        openDelayWorkItem = nil
+        closeDelayWorkItem?.cancel()
+        closeDelayWorkItem = nil
+        toastDismissWorkItem?.cancel()
+        toastDismissWorkItem = nil
+        systemHUDDismissWorkItem?.cancel()
+        systemHUDDismissWorkItem = nil
+        state.activeSystemHUD = nil
+        state.activeAlert = nil
+        state.activeDownload = nil
+
+        services.windowTasks.refresh()
+
+        transitionShell(
+            to: .taskDock,
+            animation: .spring(response: 0.34, dampingFraction: 0.76),
+            ignoresMouseEvents: false
+        )
+
+        expandedPollTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.state.mode == .taskDock else { return }
+                self.handleMouseLocation(NSEvent.mouseLocation)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        expandedPollTimer = timer
     }
 
     private func expand(preserveCurrentTab: Bool = false) {
@@ -1392,6 +1471,7 @@ final class NotchPanelController: NSObject {
     private func syncInteractiveActivityAssertion(forceActive: Bool? = nil) {
         let needsActiveAnimation = forceActive
             ?? (state.mode == .expanded
+                || state.mode == .taskDock
                 || state.mode == .systemHUD
                 || state.mode == .toast
                 || hideShellWorkItem != nil

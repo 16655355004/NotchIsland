@@ -852,7 +852,40 @@ private struct StatusMenuRootView: View {
             }
             .padding(.horizontal, 8)
 
+            let preferTaskDock = notchController?.preferTaskWindowDock ?? false
             let currentDefaultTab = notchController?.defaultTab ?? .agy
+
+            // Prominent preferred mode: floating Mini Task Window Dock beneath the notch
+            Button(action: {
+                notchController?.preferTaskWindowDock = true
+                viewModel.bump()
+            }) {
+                HStack(spacing: 5) {
+                    Image(systemName: "macwindow.on.rectangle")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(preferTaskDock ? .white : IslandTheme.blue)
+                    Text("任务窗口")
+                        .font(.system(size: 11, weight: preferTaskDock ? .semibold : .medium))
+                        .foregroundStyle(preferTaskDock ? .white : .white.opacity(0.84))
+                    Spacer()
+                    Text("不展开大岛 · 迷你任务卡")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(preferTaskDock ? .white.opacity(0.88) : .white.opacity(0.45))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(preferTaskDock ? IslandTheme.blue.opacity(0.36) : Color.white.opacity(0.06))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(preferTaskDock ? IslandTheme.blue.opacity(0.62) : Color.white.opacity(0.08), lineWidth: 0.6)
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: 4),
@@ -862,8 +895,9 @@ private struct StatusMenuRootView: View {
                 spacing: 4
             ) {
                 ForEach(IslandTab.allCases) { tab in
-                    let isSelected = currentDefaultTab == tab
+                    let isSelected = !preferTaskDock && currentDefaultTab == tab
                     Button(action: {
+                        notchController?.preferTaskWindowDock = false
                         notchController?.defaultTab = tab
                         viewModel.bump()
                     }) {

@@ -24,6 +24,7 @@ final class IslandServices {
     let smoothScroll = SmoothScrollManager()
     let selectionTranslator = SelectionTranslationService()
     let selectionAI = SelectionAskAIService()
+    let windowTasks = WindowTaskManager()
 
     init() {
         self.selectionMonitor = TextSelectionMonitor(clipboardMonitor: clipboard)
@@ -44,6 +45,7 @@ final class IslandServices {
         clipboard.stopMonitoring()
         focusTimer.stop()
         agyChat.stopGeneration()
+        windowTasks.stop()
         notes.flushSave()
     }
 }

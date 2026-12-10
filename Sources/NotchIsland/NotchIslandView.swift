@@ -108,6 +108,8 @@ struct NotchIslandView: View {
     let onQuickAppLaunched: () -> Void
     let onBeforeQuickAppPicker: () -> Void
     let onAfterQuickAppPicker: () -> Void
+    let onActivateTaskWindow: (DesktopWindowItem) -> Void
+    let onExpandFromTaskDock: () -> Void
 
     private var geo: NotchGeometry { state.geometry }
 
@@ -148,7 +150,7 @@ struct NotchIslandView: View {
 
     private var currentWidth: CGFloat {
         switch effectiveMode {
-        case .collapsed: return geo.notchWidth
+        case .collapsed, .taskDock: return geo.notchWidth
         case .liveActivity: return currentLiveActivityWidth
         case .systemHUD: return geo.systemHUDWidth
         case .toast: return geo.toastWidth
@@ -158,7 +160,7 @@ struct NotchIslandView: View {
 
     private var currentHeight: CGFloat {
         switch effectiveMode {
-        case .collapsed: return geo.notchHeight
+        case .collapsed, .taskDock: return geo.notchHeight
         case .liveActivity: return currentLiveActivityHeight
         case .systemHUD: return geo.systemHUDHeight
         case .toast: return geo.toastHeight
@@ -168,7 +170,7 @@ struct NotchIslandView: View {
 
     private var currentShape: DynamicNotchShape {
         switch effectiveMode {
-        case .collapsed: return DynamicNotchShape(topShoulderRadius: 4, bottomCornerRadius: 8)
+        case .collapsed, .taskDock: return DynamicNotchShape(topShoulderRadius: 4, bottomCornerRadius: 8)
         case .liveActivity:
             return isUsingHaloStyle
                 ? DynamicNotchShape(topShoulderRadius: 7, bottomCornerRadius: 13)
@@ -181,7 +183,7 @@ struct NotchIslandView: View {
 
     private var currentBorderShape: DynamicNotchBorderShape {
         switch effectiveMode {
-        case .collapsed: return DynamicNotchBorderShape(topShoulderRadius: 4, bottomCornerRadius: 8)
+        case .collapsed, .taskDock: return DynamicNotchBorderShape(topShoulderRadius: 4, bottomCornerRadius: 8)
         case .liveActivity:
             return isUsingHaloStyle
                 ? DynamicNotchBorderShape(topShoulderRadius: 7, bottomCornerRadius: 13)
@@ -230,7 +232,7 @@ struct NotchIslandView: View {
 
     private var shellShadowRadius: CGFloat {
         switch effectiveMode {
-        case .collapsed, .expanded:
+        case .collapsed, .expanded, .taskDock:
             return 0
         case .liveActivity:
             return isNeedsApproval ? 10 : 0
@@ -241,7 +243,7 @@ struct NotchIslandView: View {
 
     private var shellShadowYOffset: CGFloat {
         switch effectiveMode {
-        case .collapsed, .expanded:
+        case .collapsed, .expanded, .taskDock:
             return 0
         case .liveActivity:
             return isNeedsApproval ? 2 : 0
@@ -353,8 +355,28 @@ struct NotchIslandView: View {
                     x: 0,
                     y: shellShadowYOffset
                 )
-                .opacity(state.isShellVisible ? 1.0 : 0.0)
+                .opacity(state.isShellVisible && effectiveMode != .taskDock ? 1.0 : 0.0)
                 .allowsHitTesting(effectiveMode == .expanded || effectiveMode == .toast)
+
+            // Floating Mini Task Window Dock positioned directly beneath the notch without expanding the island
+            if state.isShellVisible {
+                MiniTaskDockView(
+                    manager: services.windowTasks,
+                    isPresented: state.mode == .taskDock,
+                    maxWidth: geo.taskDockMaxWidth,
+                    onActivateWindow: onActivateTaskWindow,
+                    onExpandFullIsland: onExpandFromTaskDock
+                )
+                .padding(.top, max(geo.notchHeight, 34) + geo.taskDockTopGap)
+                .scaleEffect(
+                    x: state.mode == .taskDock ? 1.0 : 0.86,
+                    y: state.mode == .taskDock ? 1.0 : 0.78,
+                    anchor: .top
+                )
+                .offset(y: state.mode == .taskDock ? 0 : -24)
+                .opacity(state.mode == .taskDock ? 1.0 : 0.0)
+                .allowsHitTesting(state.mode == .taskDock)
+            }
         }
         .frame(width: geo.panelWidth, height: geo.panelHeight, alignment: .top)
     }
