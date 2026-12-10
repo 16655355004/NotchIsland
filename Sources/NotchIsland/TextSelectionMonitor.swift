@@ -55,6 +55,7 @@ final class TextSelectionMonitor: ObservableObject {
     private var mouseDownTime: TimeInterval = 0
     private var didDragSinceMouseDown: Bool = false
     private var pendingExtractTask: Task<Void, Never>?
+    private var isSyntheticCopyInFlight = false
 
     init(clipboardMonitor: ClipboardMonitor) {
         self.clipboardMonitor = clipboardMonitor
@@ -240,6 +241,8 @@ final class TextSelectionMonitor: ObservableObject {
             matching: [.rightMouseDown, .scrollWheel, .keyDown]
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                // Our own synthetic ⌘C keyDown is visible to this monitor; it must not cancel the capture.
+                if self?.isSyntheticCopyInFlight == true { return }
                 self?.pendingExtractTask?.cancel()
                 self?.onDismissRequested?()
             }
@@ -400,6 +403,13 @@ final class TextSelectionMonitor: ObservableObject {
         }
 
         let beforeCount = pb.changeCount
+        isSyntheticCopyInFlight = true
+        defer {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                self?.isSyntheticCopyInFlight = false
+            }
+        }
         postSyntheticCommandC()
 
         // Wait briefly for the frontmost app to process Cmd+C
