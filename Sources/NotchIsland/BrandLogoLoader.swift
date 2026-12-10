@@ -35,6 +35,30 @@ enum AIBrand: String, CaseIterable {
 @MainActor
 enum BrandLogoLoader {
     private static var cache: [AIBrand: NSImage] = [:]
+    private static var cachedAppLogo: NSImage?
+
+    static func appLogo() -> NSImage? {
+        if let cachedAppLogo {
+            return cachedAppLogo
+        }
+        let fm = FileManager.default
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent("AppIcon.icns"),
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Assets/AppIcon-1024.png"),
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Assets/AppIcon.icns")
+        ]
+        for url in candidates.compactMap({ $0 }) {
+            if fm.fileExists(atPath: url.path), let img = NSImage(contentsOf: url) {
+                cachedAppLogo = img
+                return img
+            }
+        }
+        if let appIcon = NSApp.applicationIconImage {
+            cachedAppLogo = appIcon
+            return appIcon
+        }
+        return nil
+    }
 
     static func logo(for brand: AIBrand) -> NSImage? {
         if let cached = cache[brand] {

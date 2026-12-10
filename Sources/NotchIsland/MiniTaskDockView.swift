@@ -60,10 +60,19 @@ struct MiniTaskDockView: View {
         VStack(spacing: 8) {
             // Compact header bar
             HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: "macwindow.on.rectangle")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(IslandTheme.blue)
+                HStack(spacing: 6) {
+                    if let appLogo = BrandLogoLoader.appLogo() {
+                        Image(nsImage: appLogo)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    } else {
+                        Image(systemName: "macwindow.on.rectangle")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(IslandTheme.blue)
+                    }
                     Text("任务窗口")
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.92))
