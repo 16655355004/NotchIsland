@@ -156,6 +156,7 @@ final class NotchPanelController: NSObject {
     private var orderOutWorkItem: DispatchWorkItem?
     private var toastDismissWorkItem: DispatchWorkItem?
     private var systemHUDDismissWorkItem: DispatchWorkItem?
+    private var liveActivityReconcileTimer: Timer?
     private var inlineBannerClearWorkItem: DispatchWorkItem?
     private var previewLiveEndWorkItem: DispatchWorkItem?
     private var expandedPollTimer: Timer?
@@ -303,6 +304,16 @@ final class NotchPanelController: NSObject {
         downloadsMonitor.start()
         agyQuota.startMonitoring()
         syncLiveActivityState()
+
+        // Safety net: periodically reconcile the live-activity notch with the real task state so a
+        // transient HUD (volume / audio device / charging) can never leave it hidden or stuck.
+        let reconcileTimer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncLiveActivityState()
+            }
+        }
+        RunLoop.main.add(reconcileTimer, forMode: .common)
+        liveActivityReconcileTimer = reconcileTimer
     }
 
     func stop() {
@@ -462,6 +473,16 @@ final class NotchPanelController: NSObject {
 
     // MARK: - Google Live Activity Notch Ears Control
     func syncLiveActivityState() {
+        // Recover from an orphaned HUD (its dismiss timer was cancelled without a follow-up transition).
+        if state.mode == .systemHUD, systemHUDDismissWorkItem == nil {
+            state.activeSystemHUD = nil
+            if shouldShowLiveActivity {
+                enterLiveActivity()
+            } else {
+                retractToCompletelyHidden()
+            }
+            return
+        }
         guard pendingModeTransitionWorkItem == nil else { return }
         guard state.mode == .collapsed || state.mode == .liveActivity else { return }
 
@@ -548,12 +569,16 @@ final class NotchPanelController: NSObject {
         systemHUDDismissWorkItem = nil
         state.activeAlert = nil
         state.activeDownload = nil
-        state.activeSystemHUD = nil
 
         let animation: Animation = state.isShellVisible
             ? .spring(response: 0.34, dampingFraction: 0.82)
             : .spring(response: 0.36, dampingFraction: 0.80)
+        // Switch mode first, then clear the HUD payload: clearing it first made the view fall back to
+        // `.collapsed` instantly (no animation) and the live activity could fail to reappear.
         transitionShell(to: .liveActivity, animation: animation, ignoresMouseEvents: true)
+        withAnimation(animation) {
+            state.activeSystemHUD = nil
+        }
     }
 
     private func retractToCompletelyHidden() {
@@ -630,10 +655,15 @@ final class NotchPanelController: NSObject {
 
         let dismissWork = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.state.mode == .systemHUD else { return }
+                guard let self else { return }
                 self.systemHUDDismissWorkItem = nil
-                if self.shouldShowLiveActivity {
+                guard self.state.mode == .systemHUD else {
+                    // HUD was displaced by another transition; make sure the live activity is reconciled.
                     self.state.activeSystemHUD = nil
+                    self.syncLiveActivityState()
+                    return
+                }
+                if self.shouldShowLiveActivity {
                     self.enterLiveActivity()
                 } else {
                     self.retractToCompletelyHidden()
