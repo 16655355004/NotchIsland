@@ -23,13 +23,11 @@ enum ImageOCRService {
     }
 
     static func recognizeText(fromImage image: NSImage) async -> Result<String, Error> {
-        // Extract CGImage safely before hopping off-main if needed
-        let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return .failure(OCRError.unreadableImage)
+        }
         return await Task.detached(priority: .userInitiated) {
-            if let cgImage {
-                return performVisionOCR(on: cgImage)
-            }
-            return performVisionOCR(on: image)
+            performVisionOCR(on: cgImage)
         }.value
     }
 

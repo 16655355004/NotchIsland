@@ -152,17 +152,18 @@ final class ClipboardMonitor: ObservableObject {
         }
         guard let url = imageURL(for: entry) else { return nil }
 
-        let decoded: NSImage? = await Task.detached(priority: .userInitiated) {
-            guard let img = NSImage(contentsOf: url) else { return nil }
-            // Pre-warm CGImage backing off main thread so SwiftUI draws with zero frame drop
-            _ = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            return img
+        let decodedPayload: (cgImage: CGImage, size: NSSize)? = await Task.detached(priority: .userInitiated) {
+            guard let img = NSImage(contentsOf: url),
+                  let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return nil
+            }
+            return (cg, img.size)
         }.value
 
-        if let decoded {
-            let estimatedCost = max(1, Int(decoded.size.width * decoded.size.height * 4))
-            imageCache.setObject(decoded, forKey: key, cost: estimatedCost)
-        }
+        guard let decodedPayload else { return nil }
+        let decoded = NSImage(cgImage: decodedPayload.cgImage, size: decodedPayload.size)
+        let estimatedCost = max(1, Int(decoded.size.width * decoded.size.height * 4))
+        imageCache.setObject(decoded, forKey: key, cost: estimatedCost)
         return decoded
     }
 
