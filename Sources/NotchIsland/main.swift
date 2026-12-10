@@ -81,12 +81,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            let image = NSImage(
-                systemSymbolName: "rectangle.topthird.inset.filled",
-                accessibilityDescription: "NotchIsland"
-            )
-            image?.isTemplate = true
-            button.image = image
+            if let rawLogo = BrandLogoLoader.appLogo() {
+                let targetSize = NSSize(width: 18, height: 18)
+                let statusIcon = NSImage(size: targetSize, flipped: false) { rect in
+                    NSGraphicsContext.current?.imageInterpolation = .high
+                    // Slightly overscan to trim AppIcon.icns outer shadow margin for crisp optical sizing
+                    let drawRect = rect.insetBy(dx: -1.5, dy: -1.5)
+                    rawLogo.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    return true
+                }
+                statusIcon.isTemplate = false
+                statusIcon.accessibilityDescription = "NotchIsland"
+                button.image = statusIcon
+            } else {
+                let fallback = NSImage(
+                    systemSymbolName: "rectangle.topthird.inset.filled",
+                    accessibilityDescription: "NotchIsland"
+                )
+                fallback?.isTemplate = true
+                button.image = fallback
+            }
             button.toolTip = "NotchIsland 灵动岛 (⌃⌥Space)"
             button.target = self
             button.action = #selector(toggleStatusMenu(_:))
