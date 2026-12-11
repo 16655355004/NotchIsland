@@ -87,7 +87,7 @@ struct NotchGeometry: Equatable {
         )
     }
 
-    /// Hit zone while showing compact alert toast pill
+    /// Hit zone while showing compact alert toast pill (includes small hysteresis margin for auto-dismiss pause)
     var toastHitRect: NSRect {
         let margin: CGFloat = 10
         return NSRect(
@@ -95,6 +95,17 @@ struct NotchGeometry: Equatable {
             y: screenFrame.maxY - toastHeight - margin,
             width: toastWidth + margin * 2,
             height: toastHeight + margin + 24
+        )
+    }
+
+    /// Tight visual interactive bounds of the compact alert / download toast pill.
+    /// Everything outside this rect inside the fixed-size `NSPanel` passes mouse events through to underlying apps.
+    var toastInteractiveRect: NSRect {
+        NSRect(
+            x: round(screenFrame.midX - toastWidth / 2),
+            y: screenFrame.maxY - toastHeight + 1,
+            width: toastWidth,
+            height: toastHeight + 24
         )
     }
 
@@ -111,7 +122,22 @@ struct NotchGeometry: Equatable {
         )
     }
 
-    /// Hit zone while fully expanded
+    /// Tight visual interactive bounds of the floating Mini Task Dock card beneath the notch.
+    func taskDockInteractiveRect(windowCount: Int) -> NSRect {
+        let cols = max(1, min(windowCount, 5))
+        let contentWidth = CGFloat(cols) * 110 + CGFloat(max(0, cols - 1)) * 8 + 24
+        let width = windowCount > 0 ? min(max(contentWidth, 310), taskDockMaxWidth) : 310
+        let dockTop = max(notchHeight, 34) + taskDockTopGap
+        let dockHeight = windowCount > 5 ? taskDockTwoRowHeight : taskDockSingleRowHeight
+        return NSRect(
+            x: round(screenFrame.midX - width / 2),
+            y: screenFrame.maxY - dockTop - dockHeight + 1,
+            width: width,
+            height: dockHeight
+        )
+    }
+
+    /// Hit zone while fully expanded (includes small hysteresis margin for hover-collapse)
     var expandedHitRect: NSRect {
         let margin: CGFloat = 12
         return NSRect(
@@ -119,6 +145,16 @@ struct NotchGeometry: Equatable {
             y: screenFrame.maxY - expandedHeight - margin,
             width: expandedWidth + margin * 2,
             height: expandedHeight + margin + 24
+        )
+    }
+
+    /// Tight visual interactive bounds of the expanded Dynamic Island card (excludes transparent shadow padding).
+    var expandedInteractiveRect: NSRect {
+        NSRect(
+            x: round(screenFrame.midX - expandedWidth / 2),
+            y: screenFrame.maxY - expandedHeight + 1,
+            width: expandedWidth,
+            height: expandedHeight + 24
         )
     }
 

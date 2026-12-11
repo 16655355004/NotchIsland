@@ -254,6 +254,7 @@ struct NotchIslandView: View {
     var body: some View {
         ZStack(alignment: .top) {
             Color.clear
+                .allowsHitTesting(false)
 
             currentShape
                 .fill(Color.black)

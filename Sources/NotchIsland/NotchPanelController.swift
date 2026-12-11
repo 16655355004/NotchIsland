@@ -152,6 +152,7 @@ final class NotchPanelController: NSObject {
     private var openDelayWorkItem: DispatchWorkItem?
     private var closeDelayWorkItem: DispatchWorkItem?
     private var pendingModeTransitionWorkItem: DispatchWorkItem?
+    private var pendingTargetMode: IslandMode?
     private var hideShellWorkItem: DispatchWorkItem?
     private var orderOutWorkItem: DispatchWorkItem?
     private var toastDismissWorkItem: DispatchWorkItem?
@@ -286,6 +287,14 @@ final class NotchPanelController: NSObject {
                 self?.syncLiveActivityState()
             }
             .store(in: &cancellables)
+
+        services.windowTasks.$windows
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.state.mode == .taskDock else { return }
+                self.syncPanelMousePassThrough()
+            }
+            .store(in: &cancellables)
     }
 
     var shouldShowLiveActivity: Bool {
@@ -344,6 +353,7 @@ final class NotchPanelController: NSObject {
         openDelayWorkItem?.cancel()
         closeDelayWorkItem?.cancel()
         pendingModeTransitionWorkItem?.cancel()
+        pendingTargetMode = nil
         hideShellWorkItem?.cancel()
         orderOutWorkItem?.cancel()
         toastDismissWorkItem?.cancel()
@@ -404,6 +414,7 @@ final class NotchPanelController: NSObject {
         } else {
             syncInteractiveActivityAssertion()
         }
+        syncPanelMousePassThrough()
     }
 
     func togglePin() {
@@ -521,6 +532,64 @@ final class NotchPanelController: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5.5, execute: endWork)
     }
 
+    /// Returns the exact on-screen interactive bounds for the given mode, or `nil` when pure click-through.
+    private func interactiveRect(for mode: IslandMode) -> NSRect? {
+        switch mode {
+        case .collapsed, .liveActivity, .systemHUD:
+            return nil
+        case .toast:
+            return state.geometry.toastInteractiveRect
+        case .taskDock:
+            return state.geometry.taskDockInteractiveRect(windowCount: services.windowTasks.windows.count)
+        case .expanded:
+            return state.geometry.expandedInteractiveRect
+        }
+    }
+
+    /// Dynamically toggles `panel.ignoresMouseEvents` so transparent areas of the fixed-size `NSPanel`
+    /// never block clicks, scrolling, or drags on underlying windows (especially during `.toast` and `.taskDock`,
+    /// and within the shadow padding around `.expanded`).
+    private func syncPanelMousePassThrough(
+        for targetMode: IslandMode? = nil,
+        at location: NSPoint = NSEvent.mouseLocation,
+        forceModeUpdate: Bool = false
+    ) {
+        guard let panel else { return }
+        let mode = targetMode ?? pendingTargetMode ?? state.mode
+
+        guard let rect = interactiveRect(for: mode) else {
+            if !panel.ignoresMouseEvents {
+                panel.ignoresMouseEvents = true
+            }
+            return
+        }
+
+        if isStatusMenuOpen && mode == .toast {
+            if !panel.ignoresMouseEvents {
+                panel.ignoresMouseEvents = true
+            }
+            return
+        }
+
+        // Preserve in-progress clicks/drags started either inside our panel or in an underlying app,
+        // except when explicitly dropping files into the shelf or dragging files out onto underlying windows.
+        if !forceModeUpdate && NSEvent.pressedMouseButtons != 0 && !isDraggingExternalFiles && !isDraggingOutFromShelf {
+            return
+        }
+
+        let isInside: Bool
+        if isDraggingExternalFiles && mode == .expanded {
+            isInside = state.geometry.expandedHitRect.contains(location)
+        } else {
+            isInside = rect.contains(location)
+        }
+
+        let shouldIgnore = !isInside
+        if panel.ignoresMouseEvents != shouldIgnore {
+            panel.ignoresMouseEvents = shouldIgnore
+        }
+    }
+
     private func transitionShell(
         to targetMode: IslandMode,
         animation: Animation,
@@ -528,16 +597,22 @@ final class NotchPanelController: NSObject {
     ) {
         pendingModeTransitionWorkItem?.cancel()
         pendingModeTransitionWorkItem = nil
+        pendingTargetMode = nil
         hideShellWorkItem?.cancel()
         hideShellWorkItem = nil
         orderOutWorkItem?.cancel()
         orderOutWorkItem = nil
 
-        panel?.ignoresMouseEvents = ignoresMouseEvents
+        if ignoresMouseEvents {
+            panel?.ignoresMouseEvents = true
+        } else {
+            syncPanelMousePassThrough(for: targetMode, at: NSEvent.mouseLocation, forceModeUpdate: true)
+        }
         panel?.orderFrontRegardless()
         syncInteractiveActivityAssertion(forceActive: targetMode != .collapsed && targetMode != .liveActivity)
 
         if !state.isShellVisible {
+            pendingTargetMode = targetMode
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -547,9 +622,15 @@ final class NotchPanelController: NSObject {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.pendingModeTransitionWorkItem = nil
+                    self.pendingTargetMode = nil
                     guard self.state.isShellVisible else { return }
                     withAnimation(animation) {
                         self.state.mode = targetMode
+                    }
+                    if ignoresMouseEvents {
+                        self.panel?.ignoresMouseEvents = true
+                    } else {
+                        self.syncPanelMousePassThrough(for: targetMode, at: NSEvent.mouseLocation, forceModeUpdate: true)
                     }
                 }
             }
@@ -584,6 +665,7 @@ final class NotchPanelController: NSObject {
     private func retractToCompletelyHidden() {
         pendingModeTransitionWorkItem?.cancel()
         pendingModeTransitionWorkItem = nil
+        pendingTargetMode = nil
         hideShellWorkItem?.cancel()
         hideShellWorkItem = nil
         orderOutWorkItem?.cancel()
@@ -929,6 +1011,7 @@ final class NotchPanelController: NSObject {
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         panel.ignoresMouseEvents = true
+        panel.acceptsMouseMovedEvents = true
         panel.animationBehavior = .none
 
         let rootView = NotchIslandView(
@@ -1100,6 +1183,7 @@ final class NotchPanelController: NSObject {
         guard newGeometry != state.geometry else { return }
         state.geometry = newGeometry
         panel?.setFrame(newGeometry.panelFrame, display: true)
+        syncPanelMousePassThrough(at: mouseLocation)
         if state.isShellVisible {
             panel?.orderFrontRegardless()
         }
@@ -1146,7 +1230,7 @@ final class NotchPanelController: NSObject {
         }
 
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.mouseMoved, .leftMouseUp]
+            matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]
         ) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, !self.isStatusMenuOpen else { return }
@@ -1204,6 +1288,7 @@ final class NotchPanelController: NSObject {
                     }
                 }
             }
+            syncPanelMousePassThrough(at: location)
             return
         }
 
@@ -1236,6 +1321,8 @@ final class NotchPanelController: NSObject {
            !state.geometry.screenFrame.contains(location) {
             repositionForCurrentScreen(mouseLocation: location)
         }
+
+        syncPanelMousePassThrough(at: location)
 
         switch state.mode {
         case .expanded:
@@ -1461,6 +1548,7 @@ final class NotchPanelController: NSObject {
         closeDelayWorkItem = nil
         pendingModeTransitionWorkItem?.cancel()
         pendingModeTransitionWorkItem = nil
+        pendingTargetMode = nil
         hideShellWorkItem?.cancel()
         hideShellWorkItem = nil
         orderOutWorkItem?.cancel()
