@@ -40,6 +40,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.agyQuota.refresh(force: true)
         }
 
+        // Stop any in-app agy CLI chat stream before manual account switching
+        agyQuota.onBeforeAccountSwitch = { [weak self] in
+            self?.services.agyChat.stopGeneration()
+        }
+
         // Release single-instance lock right before relaunching into updated app bundle
         updater.onBeforeRelaunchTerminate = { [weak self] in
             self?.instanceGuard.release()

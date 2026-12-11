@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import Foundation
 
 struct AgyQuotaBucket: Identifiable, Equatable, Codable {
@@ -181,6 +182,7 @@ private struct CachedQuotaSnapshot: Codable {
     let description: String
     let groups: [AgyQuotaGroup]
     let updatedAt: Date
+    let accountEmail: String?
 }
 
 private struct QuotaBucketTracker: Codable {
@@ -209,25 +211,41 @@ final class AntigravityQuotaService: ObservableObject {
 
     @Published private(set) var groups: [AgyQuotaGroup] = []
     @Published private(set) var summaryDescription: String = ""
+    @Published private(set) var accountEmail: String?
     @Published private(set) var isLoading: Bool = false
+    @Published private(set) var isPreparingSwitch: Bool = false
+    @Published private(set) var switchNotice: String?
     @Published private(set) var lastUpdatedAt: Date?
     @Published private(set) var errorMessage: String?
     @Published var pendingOpenQuotaTab: Bool = false
-    @Published var alertsEnabled: Bool {
+    @Published var autoRefreshEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(alertsEnabled, forKey: alertsEnabledKey)
-            if alertsEnabled {
+            UserDefaults.standard.set(autoRefreshEnabled, forKey: autoRefreshEnabledKey)
+            if autoRefreshEnabled {
                 startMonitoring()
             } else {
                 stopBackgroundMonitoring()
             }
         }
     }
+    @Published var alertsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(alertsEnabled, forKey: alertsEnabledKey)
+            if alertsEnabled && autoRefreshEnabled {
+                scheduleNextPrecisionResetCheck()
+            } else if !alertsEnabled {
+                precisionResetWorkItem?.cancel()
+                precisionResetWorkItem = nil
+            }
+        }
+    }
 
     var onQuotaAlert: ((AgyAlertEvent) -> Void)?
+    var onBeforeAccountSwitch: (() -> Void)?
 
     private let cacheKey = "com.dwh.NotchIsland.cachedAgyQuotaSnapshot"
     private let trackerKey = "com.dwh.NotchIsland.quotaAlertTrackers"
+    private let autoRefreshEnabledKey = "com.dwh.NotchIsland.quotaAutoRefreshEnabled"
     private let alertsEnabledKey = "com.dwh.NotchIsland.quotaAlertsEnabled"
 
     private let cacheTTL: TimeInterval = 180 // 3 minutes cache for UI opens
@@ -237,15 +255,26 @@ final class AntigravityQuotaService: ObservableObject {
 
     private var isDirty: Bool = true
     private var lastFetchAttemptAt: Date = .distantPast
+    private var accountSwitchCooldownUntil: Date = .distantPast
     private var bucketTrackers: [String: QuotaBucketTracker] = [:]
 
     private var initialRefreshWorkItem: DispatchWorkItem?
     private var postTaskRefreshWorkItem: DispatchWorkItem?
     private var precisionResetWorkItem: DispatchWorkItem?
+    private var switchNoticeClearWorkItem: DispatchWorkItem?
     private var staggeredAlertWorkItems: [DispatchWorkItem] = []
     private var backgroundPollTimer: Timer?
 
+    private var isInAccountSwitchCooldown: Bool {
+        Date() < accountSwitchCooldownUntil
+    }
+
     init() {
+        if UserDefaults.standard.object(forKey: autoRefreshEnabledKey) == nil {
+            self.autoRefreshEnabled = true
+        } else {
+            self.autoRefreshEnabled = UserDefaults.standard.bool(forKey: autoRefreshEnabledKey)
+        }
         if UserDefaults.standard.object(forKey: alertsEnabledKey) == nil {
             self.alertsEnabled = true
         } else {
@@ -285,13 +314,13 @@ final class AntigravityQuotaService: ObservableObject {
     }
 
     func startMonitoring() {
-        guard alertsEnabled else { return }
+        guard autoRefreshEnabled else { return }
         stopBackgroundMonitoring()
 
         // Gentle initial sync shortly after app launch
         let initWork = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.alertsEnabled, self.isCliAvailable else { return }
+                guard let self, self.autoRefreshEnabled, !self.isInAccountSwitchCooldown, self.isCliAvailable else { return }
                 self.refresh(force: false)
             }
         }
@@ -301,7 +330,7 @@ final class AntigravityQuotaService: ObservableObject {
         // Low-frequency 10-minute patrol so thresholds & reset reminders fire even if island stays collapsed
         let timer = Timer.scheduledTimer(withTimeInterval: backgroundPollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.alertsEnabled, self.isCliAvailable else { return }
+                guard let self, self.autoRefreshEnabled, !self.isInAccountSwitchCooldown, self.isCliAvailable else { return }
                 self.refresh(force: false)
             }
         }
@@ -318,12 +347,12 @@ final class AntigravityQuotaService: ObservableObject {
     /// Called right after an Antigravity turn finishes so threshold crossings are caught within seconds.
     func schedulePostTaskRefresh() {
         isDirty = true
-        guard alertsEnabled, isCliAvailable else { return }
+        guard autoRefreshEnabled, !isInAccountSwitchCooldown, isCliAvailable else { return }
 
         postTaskRefreshWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.alertsEnabled, !self.isLoading else { return }
+                guard let self, self.autoRefreshEnabled, !self.isInAccountSwitchCooldown, !self.isLoading else { return }
                 if Date().timeIntervalSince(self.lastFetchAttemptAt) >= self.postTaskCooldown {
                     self.refresh(force: false)
                 }
@@ -334,7 +363,7 @@ final class AntigravityQuotaService: ObservableObject {
     }
 
     func refreshIfStale() {
-        guard !isLoading else { return }
+        guard autoRefreshEnabled, !isInAccountSwitchCooldown, !isLoading else { return }
         if isDirty || lastUpdatedAt == nil || groups.isEmpty {
             refresh(force: false)
             return
@@ -344,14 +373,89 @@ final class AntigravityQuotaService: ObservableObject {
         }
     }
 
+    /// Checks for and terminates any leftover standalone `agy` CLI processes so the user can
+    /// safely switch accounts manually without stale refresh tokens overwriting the new login.
+    /// Also pauses automatic background quota polling for 5 minutes (or until the user clicks "刷新").
+    func prepareForAccountSwitch() {
+        guard !isPreparingSwitch else { return }
+        isPreparingSwitch = true
+        errorMessage = nil
+
+        // Pause background auto-refresh for 5 minutes while switching manually
+        accountSwitchCooldownUntil = Date().addingTimeInterval(300)
+        initialRefreshWorkItem?.cancel()
+        initialRefreshWorkItem = nil
+        postTaskRefreshWorkItem?.cancel()
+        postTaskRefreshWorkItem = nil
+        precisionResetWorkItem?.cancel()
+        precisionResetWorkItem = nil
+        for item in staggeredAlertWorkItems {
+            item.cancel()
+        }
+        staggeredAlertWorkItems.removeAll()
+
+        // Stop any in-app CLI chat process if active
+        onBeforeAccountSwitch?()
+
+        // Reset alert baseline so refreshing after switch won't emit cross-account false alerts
+        bucketTrackers.removeAll()
+        saveTrackers()
+        isDirty = true
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result = Self.terminateResidualAgyCliProcesses()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isPreparingSwitch = false
+                let message: String
+                if result.foundCount == 0 {
+                    message = "未发现残留 agy CLI 进程，已暂停自动刷新 5 分钟，可安全手动切号；切完后点击「刷新」"
+                } else if result.failedCount == 0 {
+                    message = "已关闭 \(result.closedCount) 个残留 agy CLI 进程并暂停自动刷新 5 分钟，可安全手动切号；切完后点击「刷新」"
+                } else {
+                    message = "已关闭 \(result.closedCount)/\(result.foundCount) 个 agy 进程（\(result.failedCount) 个未能关闭），请检查终端后再切号"
+                }
+                self.showSwitchNotice(message)
+            }
+        }
+    }
+
+    func dismissSwitchNotice() {
+        switchNoticeClearWorkItem?.cancel()
+        switchNoticeClearWorkItem = nil
+        switchNotice = nil
+    }
+
+    private func showSwitchNotice(_ message: String) {
+        switchNoticeClearWorkItem?.cancel()
+        switchNotice = message
+        let clearWork = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.switchNotice = nil
+                self?.switchNoticeClearWorkItem = nil
+            }
+        }
+        switchNoticeClearWorkItem = clearWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10.0, execute: clearWork)
+    }
+
     func refresh(force: Bool = true) {
         guard !isLoading else { return }
+        if !force && isInAccountSwitchCooldown {
+            return
+        }
         let now = Date()
         if !force, now.timeIntervalSince(lastFetchAttemptAt) < 8 {
             return
         }
         if force, now.timeIntervalSince(lastFetchAttemptAt) < minManualInterval {
             return
+        }
+
+        if force {
+            // Manual refresh signals the user has finished switching accounts
+            accountSwitchCooldownUntil = .distantPast
+            dismissSwitchNotice()
         }
 
         guard let agyPath = agyBinaryPath else {
@@ -367,9 +471,17 @@ final class AntigravityQuotaService: ObservableObject {
 
         Task.detached(priority: .utility) { [weak self] in
             let outcome = Self.executeOfficialUsageCLI(binaryPath: agyPath)
+            // Query active CLI email sequentially right after `agy usage` to avoid concurrent Keychain writes
+            let detectedEmail = Self.executeOfficialLoginStatusCLI(binaryPath: agyPath)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.isLoading = false
+
+                let previousEmail = self.accountEmail?.lowercased()
+                if let detectedEmail {
+                    self.accountEmail = detectedEmail
+                }
+                let accountChanged = detectedEmail != nil && previousEmail != nil && detectedEmail?.lowercased() != previousEmail
 
                 switch outcome {
                 case .success(let payload):
@@ -379,10 +491,16 @@ final class AntigravityQuotaService: ObservableObject {
                     self.lastUpdatedAt = updatedAt
                     self.isDirty = false
                     self.errorMessage = nil
+                    if accountChanged {
+                        // Reset per-bucket baseline trackers on account switch to prevent bogus cross-account alerts
+                        self.bucketTrackers.removeAll()
+                        self.saveTrackers()
+                    }
                     self.saveCachedSnapshot(CachedQuotaSnapshot(
                         description: payload.description,
                         groups: payload.groups,
-                        updatedAt: updatedAt
+                        updatedAt: updatedAt,
+                        accountEmail: self.accountEmail
                     ))
                     self.evaluateQuotaAlerts(groups: payload.groups, now: updatedAt)
                     self.scheduleNextPrecisionResetCheck()
@@ -405,6 +523,8 @@ final class AntigravityQuotaService: ObservableObject {
         postTaskRefreshWorkItem = nil
         precisionResetWorkItem?.cancel()
         precisionResetWorkItem = nil
+        switchNoticeClearWorkItem?.cancel()
+        switchNoticeClearWorkItem = nil
         for item in staggeredAlertWorkItems {
             item.cancel()
         }
@@ -648,7 +768,7 @@ final class AntigravityQuotaService: ObservableObject {
         precisionResetWorkItem?.cancel()
         precisionResetWorkItem = nil
 
-        guard alertsEnabled, isCliAvailable else { return }
+        guard autoRefreshEnabled, alertsEnabled, isCliAvailable else { return }
 
         let now = Date()
         var earliestDelay: TimeInterval?
@@ -686,7 +806,7 @@ final class AntigravityQuotaService: ObservableObject {
         guard let delay = earliestDelay else { return }
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.alertsEnabled else { return }
+                guard let self, self.autoRefreshEnabled, !self.isInAccountSwitchCooldown, self.alertsEnabled else { return }
                 self.refresh(force: false)
             }
         }
@@ -730,6 +850,7 @@ final class AntigravityQuotaService: ObservableObject {
         }
         self.groups = cached.groups
         self.summaryDescription = cached.description
+        self.accountEmail = cached.accountEmail
         self.lastUpdatedAt = cached.updatedAt
         self.isDirty = Date().timeIntervalSince(cached.updatedAt) >= cacheTTL
     }
@@ -808,6 +929,138 @@ final class AntigravityQuotaService: ObservableObject {
             return .failure("无法解析 agy usage 返回的数据")
         }
         return .success(parsed)
+    }
+
+    /// Reads the active signed-in email via official read-only `agy login --status` (never triggers login).
+    nonisolated private static func executeOfficialLoginStatusCLI(binaryPath: String) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: binaryPath)
+        proc.arguments = ["login", "--status"]
+        proc.standardInput = FileHandle.nullDevice
+        proc.environment = AgyProcessEnvironment.sanitizedEnvironment()
+
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        proc.standardOutput = stdoutPipe
+        proc.standardError = stderrPipe
+
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+
+        let timeoutItem = DispatchWorkItem {
+            if proc.isRunning {
+                proc.terminate()
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 6.0, execute: timeoutItem)
+
+        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        _ = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        timeoutItem.cancel()
+
+        guard proc.terminationStatus == 0,
+              let text = String(data: outData, encoding: .utf8) else {
+            return nil
+        }
+        return parseSignedInEmail(from: text)
+    }
+
+    private struct ResidualCliCleanupResult: Sendable {
+        let foundCount: Int
+        let closedCount: Int
+        let failedCount: Int
+    }
+
+    /// Finds and terminates only standalone `agy` CLI processes owned by the current user
+    /// (exact executable basename `agy`), never touching Antigravity Desktop App or unrelated processes.
+    nonisolated private static func terminateResidualAgyCliProcesses() -> ResidualCliCleanupResult {
+        let pids = findRunningAgyCliPIDs()
+        guard !pids.isEmpty else {
+            return ResidualCliCleanupResult(foundCount: 0, closedCount: 0, failedCount: 0)
+        }
+
+        for pid in pids {
+            _ = Darwin.kill(pid, SIGTERM)
+        }
+
+        // Wait up to 1.5s for graceful exit
+        let deadline = Date().addingTimeInterval(1.5)
+        var remaining = pids
+        while !remaining.isEmpty && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+            remaining = remaining.filter { Darwin.kill($0, 0) == 0 }
+        }
+
+        // Escalate stubborn leftover CLI processes to SIGKILL
+        if !remaining.isEmpty {
+            for pid in remaining {
+                _ = Darwin.kill(pid, SIGKILL)
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+            remaining = remaining.filter { Darwin.kill($0, 0) == 0 }
+        }
+
+        let failedCount = remaining.count
+        let closedCount = max(0, pids.count - failedCount)
+        return ResidualCliCleanupResult(
+            foundCount: pids.count,
+            closedCount: closedCount,
+            failedCount: failedCount
+        )
+    }
+
+    nonisolated private static func findRunningAgyCliPIDs() -> [pid_t] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-ww", "-u", "\(getuid())", "-o", "pid=,comm="]
+        proc.standardInput = FileHandle.nullDevice
+
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            return []
+        }
+
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        var matched: [pid_t] = []
+
+        for rawLine in text.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            guard let firstSpace = line.firstIndex(where: { $0 == " " || $0 == "\t" }) else { continue }
+            let pidStr = String(line[..<firstSpace])
+            let comm = String(line[firstSpace...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pid = pid_t(pidStr), pid > 0, pid != ownPID else { continue }
+
+            let basename = (comm as NSString).lastPathComponent
+            if basename == "agy" {
+                matched.append(pid)
+            }
+        }
+        return matched
+    }
+
+    nonisolated private static func parseSignedInEmail(from text: String) -> String? {
+        let pattern = #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let match = regex.firstMatch(in: text, range: nsRange),
+              let range = Range(match.range, in: text) else {
+            return nil
+        }
+        return String(text[range])
     }
 
     nonisolated private static func parseUsageJSON(_ data: Data) -> ParsedQuotaPayload? {

@@ -624,10 +624,52 @@ struct AntigravityHubView: View {
                 }
             } else {
                 TimelineView(.periodic(from: .now, by: 15.0)) { ctx in
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        if let email = quota.accountEmail, !email.isEmpty {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(IslandTheme.blue.opacity(0.90))
+                                Text(email)
+                                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                    .foregroundStyle(.white.opacity(0.76))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .frame(maxWidth: 132, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule()
+                                    .fill(Color.white.opacity(0.065))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+                            )
+                            .help("当前 agy CLI 登录账号：\(email)\n若与客户端不一致，可先点「切号」清理残留 CLI 进程后再手动切换")
+                        }
+
                         Text(quota.isLoading ? "同步中…" : quota.relativeUpdatedText(relativeTo: ctx.date))
                             .font(.system(size: 9.5, design: .rounded))
                             .foregroundStyle(.white.opacity(0.45))
+
+                        Button(action: { quota.prepareForAccountSwitch() }) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                Text(quota.isPreparingSwitch ? "清理中" : "切号")
+                                    .font(.system(size: 9.5, weight: .medium))
+                            }
+                            .foregroundStyle(IslandTheme.amber)
+                            .padding(.horizontal, 7.5)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule()
+                                    .fill(IslandTheme.amber.opacity(0.14))
+                                    .overlay(Capsule().stroke(IslandTheme.amber.opacity(0.30), lineWidth: 0.5))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(quota.isPreparingSwitch)
+                        .help("检测并关闭残留的 agy CLI 进程，同时暂停后台自动刷新 5 分钟，方便你安全手动切换账号")
 
                         Button(action: { quota.refresh(force: true) }) {
                             HStack(spacing: 3.5) {
@@ -1433,6 +1475,35 @@ struct AntigravityHubView: View {
     private var quotaOverviewSection: some View {
         TimelineView(.periodic(from: .now, by: 30.0)) { ctx in
             VStack(spacing: 7) {
+                if let notice = quota.switchNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(IslandTheme.greenBright)
+                        Text(notice)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
+                        Button(action: { quota.dismissSwitchNotice() }) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(IslandTheme.green.opacity(0.14))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(IslandTheme.greenBright.opacity(0.32), lineWidth: 0.6)
+                            )
+                    )
+                }
+
                 if let error = quota.errorMessage, !quota.groups.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -1489,11 +1560,29 @@ struct AntigravityHubView: View {
                     )
                 } else if quota.groups.isEmpty {
                     VStack(spacing: 8) {
-                        ProgressView()
-                            .scaleEffect(0.7)
-                        Text("正在通过官方 agy usage --json 查询当前账号额度…")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.55))
+                        if quota.isLoading || quota.autoRefreshEnabled {
+                            ProgressView()
+                                .scaleEffect(0.7)
+                            Text("正在通过官方 agy usage --json 查询当前账号额度…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.55))
+                        } else {
+                            Image(systemName: "pause.circle")
+                                .font(.system(size: 20))
+                                .foregroundStyle(.white.opacity(0.45))
+                            Text("已开启「仅手动刷新」模式（切换多账号时不会后台轮询）")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white.opacity(0.66))
+                            Button(action: { quota.refresh(force: true) }) {
+                                Text("立即查询当前账号额度")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(
@@ -1521,14 +1610,37 @@ struct AntigravityHubView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                // Bottom alert toggle & rules hint bar
+                // Bottom auto-refresh & alert toggles + rules hint bar
                 HStack(spacing: 6) {
+                    Button(action: { quota.autoRefreshEnabled.toggle() }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: quota.autoRefreshEnabled ? "arrow.triangle.2.circlepath" : "pause.circle")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(quota.autoRefreshEnabled ? IslandTheme.blue : IslandTheme.amber)
+                            Text(quota.autoRefreshEnabled ? "自动刷新已开" : "仅手动刷新")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(quota.autoRefreshEnabled ? .white.opacity(0.84) : IslandTheme.amber)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(quota.autoRefreshEnabled ? IslandTheme.blue.opacity(0.16) : IslandTheme.amber.opacity(0.14))
+                                .overlay(
+                                    Capsule()
+                                        .stroke(quota.autoRefreshEnabled ? IslandTheme.blue.opacity(0.32) : IslandTheme.amber.opacity(0.32), lineWidth: 0.5)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("关闭后停止后台自动调用 agy usage，仅在手动点击「刷新」时查询，避免多账号切换时触发 CLI 自动续期")
+
                     Button(action: { quota.alertsEnabled.toggle() }) {
                         HStack(spacing: 4) {
                             Image(systemName: quota.alertsEnabled ? "bell.badge.fill" : "bell.slash")
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(quota.alertsEnabled ? IslandTheme.greenBright : .white.opacity(0.42))
-                            Text(quota.alertsEnabled ? "额度提醒已开" : "额度提醒已关")
+                            Text(quota.alertsEnabled ? "提醒已开" : "提醒已关")
                                 .font(.system(size: 9, weight: .semibold))
                                 .foregroundStyle(quota.alertsEnabled ? .white.opacity(0.84) : .white.opacity(0.45))
                         }
@@ -1546,7 +1658,7 @@ struct AntigravityHubView: View {
                     .buttonStyle(.plain)
                     .help("开启后：5h 与周额度降至 50% / 20% / 10% / 0%、重置前（5h≤1h / 周≤6h）及恢复满额时自动弹窗提醒")
 
-                    Text("50% · 20% · 10% · 耗尽，及重置前（5h≤1h / 周≤6h）与恢复满额自动提醒")
+                    Text(quota.autoRefreshEnabled ? "50% · 20% · 10% · 耗尽与重置提醒" : "已停后台轮询 · 切号不触发 CLI 续期")
                         .font(.system(size: 8.8))
                         .foregroundStyle(.white.opacity(0.42))
                         .lineLimit(1)

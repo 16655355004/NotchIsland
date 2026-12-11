@@ -1130,7 +1130,7 @@ final class NotchPanelController: NSObject {
                 self.repositionForCurrentScreen()
                 self.agyEnv.refreshStatus()
                 self.agyQuota.markStale()
-                if self.agyQuota.alertsEnabled {
+                if self.agyQuota.autoRefreshEnabled {
                     self.agyQuota.refreshIfStale()
                 }
                 self.agyMonitor.reconcileActiveSessionsIfNeeded()

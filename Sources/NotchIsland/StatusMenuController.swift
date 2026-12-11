@@ -1040,6 +1040,10 @@ private struct StatusMenuRootView: View {
             downloadsMonitor.isEnabled.toggle()
             viewModel.bump()
         }
+        toggleRow(id: "pref-quota-autorefresh", icon: "arrow.triangle.2.circlepath", title: "自动后台刷新模型额度（多账号可关）", isOn: agyQuota.autoRefreshEnabled) {
+            agyQuota.autoRefreshEnabled.toggle()
+            viewModel.bump()
+        }
         toggleRow(id: "pref-quota", icon: "chart.bar.xaxis", title: "模型额度阈值与重置提醒", isOn: agyQuota.alertsEnabled) {
             agyQuota.alertsEnabled.toggle()
             viewModel.bump()

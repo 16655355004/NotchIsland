@@ -676,6 +676,7 @@ private struct TopEarHeaderView: View {
                     let fhText = formatFiveHourReset(fh, now: now)
                     let wkText = formatWeeklyReset(wk, now: now)
                     let tooltip = [
+                        agyQuota.accountEmail.map { "当前 CLI 账号：\($0)" },
                         fh.map { bucket in
                             let exact = bucket.exactResetClockText(relativeTo: now).map { "刷新于 \($0)" } ?? bucket.resetCountdownText(relativeTo: now)
                             return "5h 额度剩余 \(bucket.remainingPercent)% · \(exact)"
