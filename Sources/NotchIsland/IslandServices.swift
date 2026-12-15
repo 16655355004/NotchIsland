@@ -25,12 +25,15 @@ final class IslandServices {
     let selectionTranslator = SelectionTranslationService()
     let selectionAI = SelectionAskAIService()
     let windowTasks = WindowTaskManager()
+    let duoStatusBar: DuoStatusBarController
 
     init() {
         self.selectionMonitor = TextSelectionMonitor(clipboardMonitor: clipboard)
+        self.duoStatusBar = DuoStatusBarController(systemEvents: systemEvents)
     }
 
     func stopAll() {
+        duoStatusBar.stop()
         hotKeys.stop()
         selectionMonitor.stop()
         smoothScroll.stop()

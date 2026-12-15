@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKeyManager.start()
 
         setupStatusItem()
+        services.duoStatusBar.start()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -41,6 +41,19 @@ final class SystemEventsMonitor: ObservableObject {
         }
     }
 
+    @Published private(set) var batteryPercent: Int = 100
+    @Published private(set) var isOnACPower: Bool = false
+    @Published private(set) var isCharging: Bool = false
+    @Published private(set) var adapterWatts: Int?
+    @Published private(set) var timeRemainingMinutes: Int?
+    @Published private(set) var timeToFullMinutes: Int?
+    @Published private(set) var hasBattery: Bool = true
+
+    @Published private(set) var volumeLevel: Float = 0.5
+    @Published private(set) var isMuted: Bool = false
+    @Published private(set) var outputDeviceName: String = "扬声器"
+    @Published private(set) var canControlVolume: Bool = true
+
     var onSystemEvent: ((SystemHUDEvent) -> Void)?
 
     private let enabledKey = "com.dwh.NotchIsland.systemEventsEnabled"
@@ -107,9 +120,44 @@ final class SystemEventsMonitor: ObservableObject {
     // MARK: - Power & Battery (IOKit.ps — Zero Permissions)
     private func seedInitialPowerState() {
         if let info = Self.readPowerInfo() {
+            applyPowerInfo(info)
             lastIsACPower = info.isOnAC
             lastLowBatteryNotified = info.percent <= 20 && !info.isOnAC
+        } else {
+            hasBattery = false
         }
+    }
+
+    func refreshLiveStatus() {
+        if let info = Self.readPowerInfo() {
+            applyPowerInfo(info)
+        }
+        let dev = currentOutputDeviceID != kAudioObjectUnknown ? currentOutputDeviceID : Self.getDefaultOutputDeviceID()
+        if dev != kAudioObjectUnknown {
+            if let v = Self.readVolume(deviceID: dev) {
+                volumeLevel = v
+                lastVolume = v
+                canControlVolume = true
+            } else {
+                canControlVolume = false
+            }
+            let m = Self.readMuted(deviceID: dev) ?? false
+            isMuted = m
+            lastMuted = m
+            if let name = Self.readDeviceName(deviceID: dev) {
+                outputDeviceName = name
+            }
+        }
+    }
+
+    private func applyPowerInfo(_ info: PowerInfo) {
+        hasBattery = true
+        batteryPercent = info.percent
+        isOnACPower = info.isOnAC
+        isCharging = info.isCharging
+        adapterWatts = info.adapterWatts
+        timeRemainingMinutes = info.timeRemainingMinutes
+        timeToFullMinutes = info.timeToFullMinutes
     }
 
     private func registerPowerNotifications() {
@@ -129,6 +177,7 @@ final class SystemEventsMonitor: ObservableObject {
 
     private func handlePowerSourceChanged() {
         guard let info = Self.readPowerInfo() else { return }
+        applyPowerInfo(info)
         defer { lastIsACPower = info.isOnAC }
 
         guard isEnabled else { return }
@@ -162,6 +211,7 @@ final class SystemEventsMonitor: ObservableObject {
     private struct PowerInfo {
         let percent: Int
         let isOnAC: Bool
+        let isCharging: Bool
         let adapterWatts: Int?
         let timeRemainingMinutes: Int?
         let timeToFullMinutes: Int?
@@ -176,6 +226,7 @@ final class SystemEventsMonitor: ObservableObject {
 
         var percent = 100
         var isOnAC = false
+        var isCharging = false
         var remaining: Int?
         var timeToFull: Int?
 
@@ -189,6 +240,9 @@ final class SystemEventsMonitor: ObservableObject {
             }
             if let state = desc[kIOPSPowerSourceStateKey as String] as? String {
                 isOnAC = (state == kIOPSACPowerValue as String)
+            }
+            if let charging = desc[kIOPSIsChargingKey as String] as? Bool {
+                isCharging = charging
             }
             if let t = desc[kIOPSTimeToEmptyKey as String] as? Int, t > 0 && t < 2000 {
                 remaining = t
@@ -209,6 +263,7 @@ final class SystemEventsMonitor: ObservableObject {
         return PowerInfo(
             percent: percent,
             isOnAC: isOnAC,
+            isCharging: isCharging || (isOnAC && percent < 100),
             adapterWatts: watts,
             timeRemainingMinutes: remaining,
             timeToFullMinutes: timeToFull
@@ -251,8 +306,17 @@ final class SystemEventsMonitor: ObservableObject {
         // Seed current volume/mute on the new device without firing a phantom volume HUD
         if let v = Self.readVolume(deviceID: newDevice) {
             lastVolume = v
+            volumeLevel = v
+            canControlVolume = true
+        } else {
+            canControlVolume = false
         }
-        lastMuted = Self.readMuted(deviceID: newDevice)
+        let mutedNow = Self.readMuted(deviceID: newDevice) ?? false
+        lastMuted = mutedNow
+        isMuted = mutedNow
+        if let devName = Self.readDeviceName(deviceID: newDevice) {
+            outputDeviceName = devName
+        }
 
         if changed {
             attachVolumeAndMuteBlocks(to: newDevice)
@@ -352,12 +416,21 @@ final class SystemEventsMonitor: ObservableObject {
     }
 
     private func handleVolumeOrMuteChanged() {
-        guard isEnabled, currentOutputDeviceID != kAudioObjectUnknown else { return }
-        // Ignore transient volume sync events right after switching audio devices
-        guard Date().timeIntervalSince(lastDeviceSwitchTime) > 0.35 else { return }
+        guard currentOutputDeviceID != kAudioObjectUnknown else { return }
 
         let vol = Self.readVolume(deviceID: currentOutputDeviceID) ?? max(0, lastVolume)
         let muted = Self.readMuted(deviceID: currentOutputDeviceID) ?? false
+
+        volumeLevel = vol
+        isMuted = muted
+
+        guard isEnabled else {
+            lastVolume = vol
+            lastMuted = muted
+            return
+        }
+        // Ignore transient volume sync events right after switching audio devices
+        guard Date().timeIntervalSince(lastDeviceSwitchTime) > 0.35 else { return }
 
         let volChanged = abs(vol - lastVolume) >= 0.005
         let muteChanged = (lastMuted != nil && lastMuted != muted)
@@ -366,6 +439,36 @@ final class SystemEventsMonitor: ObservableObject {
         lastVolume = vol
         lastMuted = muted
         onSystemEvent?(SystemHUDEvent(kind: .volume(level: vol, isMuted: muted || vol <= 0.001)))
+    }
+
+    // MARK: - Direct Zero-Permission System Volume & Mute Control
+    func setSystemVolume(_ level: Float) {
+        let clamped = min(1, max(0, level))
+        let dev = currentOutputDeviceID != kAudioObjectUnknown ? currentOutputDeviceID : Self.getDefaultOutputDeviceID()
+        guard dev != kAudioObjectUnknown else { return }
+        if clamped > 0.005 && isMuted {
+            _ = Self.writeMuted(deviceID: dev, muted: false)
+            isMuted = false
+            lastMuted = false
+        }
+        if Self.writeVolume(deviceID: dev, level: clamped) {
+            volumeLevel = clamped
+            lastVolume = clamped
+        }
+    }
+
+    func toggleSystemMute() {
+        let dev = currentOutputDeviceID != kAudioObjectUnknown ? currentOutputDeviceID : Self.getDefaultOutputDeviceID()
+        guard dev != kAudioObjectUnknown else { return }
+        let target = !isMuted
+        if Self.writeMuted(deviceID: dev, muted: target) {
+            isMuted = target
+            lastMuted = target
+        } else {
+            // Fallback for devices without a hardware mute flag: toggle volume between 0 and 0.4
+            let fallbackVol: Float = volumeLevel > 0.01 ? 0 : 0.4
+            setSystemVolume(fallbackVol)
+        }
     }
 
     // MARK: - CoreAudio Helpers
@@ -421,6 +524,73 @@ final class SystemEventsMonitor: ObservableObject {
         var size = UInt32(MemoryLayout<UInt32>.size)
         guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &muted) == noErr else { return nil }
         return muted != 0
+    }
+
+    nonisolated private static func writeVolume(deviceID: AudioDeviceID, level: Float) -> Bool {
+        var vol = Float32(min(1, max(0, level)))
+        let size = UInt32(MemoryLayout<Float32>.size)
+        let candidates = [
+            AudioObjectPropertyAddress(
+                mSelector: kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            ),
+            AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: kAudioObjectPropertyElementMain
+            ),
+            AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: 1
+            )
+        ]
+
+        var wroteAny = false
+        for var addr in candidates where AudioObjectHasProperty(deviceID, &addr) {
+            var settable: DarwinBoolean = false
+            if AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr, settable.boolValue {
+                if AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &vol) == noErr {
+                    wroteAny = true
+                    if addr.mSelector == kAudioHardwareServiceDeviceProperty_VirtualMainVolume {
+                        return true
+                    }
+                }
+            }
+        }
+        // Also write channel 2 if stereo scalar was written on channel 1
+        if wroteAny {
+            var ch2 = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeOutput,
+                mElement: 2
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &ch2),
+               AudioObjectIsPropertySettable(deviceID, &ch2, &settable) == noErr,
+               settable.boolValue {
+                _ = AudioObjectSetPropertyData(deviceID, &ch2, 0, nil, size, &vol)
+            }
+        }
+        return wroteAny
+    }
+
+    nonisolated private static func writeMuted(deviceID: AudioDeviceID, muted: Bool) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        guard AudioObjectHasProperty(deviceID, &addr),
+              AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+              settable.boolValue else {
+            return false
+        }
+        var val: UInt32 = muted ? 1 : 0
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &val) == noErr
     }
 
     nonisolated private static func readDeviceName(deviceID: AudioDeviceID) -> String? {

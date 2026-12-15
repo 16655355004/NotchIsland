@@ -971,6 +971,10 @@ private struct StatusMenuRootView: View {
             notchController?.pauseHoverInFullscreen.toggle()
             viewModel.bump()
         }
+        toggleRow(id: "pref-duo-statusbar", icon: "circle.dotted.and.circle", title: "菜单栏显示三合一状态环（电量/网络/音量）", isOn: services.duoStatusBar.isEnabled) {
+            services.duoStatusBar.isEnabled.toggle()
+            viewModel.bump()
+        }
 
         menuDivider
         sectionLabel("丝滑滚动（模拟触控板）")
