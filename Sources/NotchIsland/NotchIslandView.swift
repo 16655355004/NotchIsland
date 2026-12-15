@@ -438,7 +438,7 @@ struct NotchIslandView: View {
                 GlobalLiveTaskStrip(
                     agyMonitor: services.agyMonitor,
                     onOpenAgy: { onSelectTab(.agy) },
-                    onFocusAntigravity: { services.agyMonitor.focusAntigravityApp() }
+                    onFocusAntigravity: { services.agyMonitor.focusSession(services.agyMonitor.primarySession) }
                 )
             }
 

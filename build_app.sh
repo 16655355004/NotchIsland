@@ -30,16 +30,18 @@ if [[ -f "${ICON_ICNS}" ]]; then
     cp "${ICON_ICNS}" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
-for logo in logo-gemini.png logo-claude.png; do
+for logo in logo-gemini.png logo-claude.png logo-openai.png; do
     if [[ -f "${PROJECT_DIR}/Assets/${logo}" ]]; then
         cp "${PROJECT_DIR}/Assets/${logo}" "${RESOURCES_DIR}/${logo}"
     fi
 done
 
-if [[ -f "${PROJECT_DIR}/hooks/agy_status_hook.py" ]]; then
-    cp "${PROJECT_DIR}/hooks/agy_status_hook.py" "${RESOURCES_DIR}/agy_status_hook.py"
-    chmod +x "${RESOURCES_DIR}/agy_status_hook.py"
-fi
+for hook_script in agy_status_hook.py chatgpt_status_hook.py; do
+    if [[ -f "${PROJECT_DIR}/hooks/${hook_script}" ]]; then
+        cp "${PROJECT_DIR}/hooks/${hook_script}" "${RESOURCES_DIR}/${hook_script}"
+        chmod +x "${RESOURCES_DIR}/${hook_script}"
+    fi
+done
 
 cat > "${CONTENTS_DIR}/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>

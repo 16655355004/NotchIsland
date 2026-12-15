@@ -22,7 +22,7 @@ from pathlib import Path
 STATE_DIR = Path.home() / "Library" / "Application Support" / "NotchIsland"
 STATE_FILE = STATE_DIR / "agy_status.json"
 LOCK_FILE = STATE_DIR / "agy_status.lock"
-MAX_SESSIONS = 6
+MAX_SESSIONS = 8
 
 APPROVAL_TOOLS = {
     "ask_question",

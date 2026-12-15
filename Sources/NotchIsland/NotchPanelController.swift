@@ -937,8 +937,21 @@ final class NotchPanelController: NSObject {
             return
         }
 
-        if let alert, alert.kind == .approval {
-            agyMonitor.focusAntigravityApp()
+        if let alert {
+            if !alert.conversationId.isEmpty,
+               !alert.conversationId.hasPrefix("preview-"),
+               !alert.conversationId.hasPrefix("focus-timer-") {
+                agyMonitor.selectSession(alert.conversationId)
+            }
+            if alert.kind == .approval {
+                if alert.conversationId.hasPrefix("chatgpt-") || alert.title.hasPrefix("ChatGPT") {
+                    agyMonitor.focusChatGPTApp()
+                } else if let matched = agyMonitor.sessions.first(where: { $0.id == alert.conversationId }) {
+                    agyMonitor.focusSession(matched)
+                } else {
+                    agyMonitor.focusAntigravityApp()
+                }
+            }
         }
         state.activeTab = .agy
         expand(preserveCurrentTab: true)

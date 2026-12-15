@@ -62,6 +62,17 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
         source?.lowercased() == "agyspark" || workspace == "AGYSpark"
     }
 
+    var isFromChatGPT: Bool {
+        let lower = source?.lowercased() ?? ""
+        return lower == "chatgpt" || lower == "codex" || id.hasPrefix("chatgpt-")
+    }
+
+    var providerDisplayName: String {
+        if isFromChatGPT { return "ChatGPT" }
+        if isFromAgySpark { return "AGYSpark" }
+        return "Antigravity"
+    }
+
     var contextUsageRatio: Double? {
         guard let used = contextUsed, let size = contextSize, size > 0 else { return nil }
         return min(1.0, max(0.0, Double(used) / Double(size)))
@@ -92,7 +103,7 @@ struct AgySessionStatus: Codable, Equatable, Identifiable {
                 return rawURL
             }
         }
-        guard !id.isEmpty, id != "default" else { return nil }
+        guard !id.isEmpty, id != "default", !isFromChatGPT else { return nil }
         let standardPath = fm.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/antigravity/brain/\(id)/.system_generated/logs/transcript.jsonl")
         if fm.fileExists(atPath: standardPath.path) {
@@ -262,7 +273,8 @@ struct AgyTranscriptSnapshot: Equatable {
     static func humanizeModelName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let tokens = trimmed
+        let strippedProvider = trimmed.contains("/") ? String(trimmed.split(separator: "/").last ?? Substring(trimmed)) : trimmed
+        let tokens = strippedProvider
             .replacingOccurrences(of: "_", with: "-")
             .split(separator: "-")
             .map(String.init)
@@ -337,6 +349,8 @@ final class AntigravityMonitor: ObservableObject {
     @Published private(set) var activeBackgroundLog: AgyBackgroundTaskLog?
     @Published private(set) var copiedEntryID: String?
     @Published private(set) var isHookConfigured: Bool = false
+    @Published private(set) var isChatGPTAppInstalled: Bool = false
+    @Published private(set) var isChatGPTHookConfigured: Bool = false
     @Published private(set) var hookStatusMessage: String?
     @Published var soundEnabled: Bool {
         didSet {
@@ -355,6 +369,7 @@ final class AntigravityMonitor: ObservableObject {
     private var transcriptPollTimer: Timer?
     private var lastTranscriptPath: String?
     private var lastTranscriptModDate: Date?
+    private var lastTranscriptFileSize: UInt64?
     private var lastTaskLogFingerprint: String?
     private var isLiveTranscriptPolling = false
     private var dirSource: DispatchSourceFileSystemObject?
@@ -461,6 +476,7 @@ final class AntigravityMonitor: ObservableObject {
     func selectSession(_ id: String) {
         selectedSessionID = id
         lastTranscriptModDate = nil
+        lastTranscriptFileSize = nil
         refreshSelectedTranscript(force: true)
     }
 
@@ -510,6 +526,10 @@ final class AntigravityMonitor: ObservableObject {
     }
 
     func focusSession(_ session: AgySessionStatus?) {
+        if let session, session.isFromChatGPT {
+            focusChatGPTApp()
+            return
+        }
         if let session, session.isFromAgySpark {
             var components = URLComponents()
             components.scheme = "agyspark"
@@ -528,6 +548,31 @@ final class AntigravityMonitor: ObservableObject {
             }
         }
         focusAntigravityApp()
+    }
+
+    func focusChatGPTApp() {
+        let bundleIDs = ["com.openai.codex", "com.openai.chat"]
+        for app in NSWorkspace.shared.runningApplications {
+            if let bid = app.bundleIdentifier, bundleIDs.contains(bid) {
+                app.activate(options: [.activateAllWindows])
+                return
+            }
+        }
+        for app in NSWorkspace.shared.runningApplications {
+            if let name = app.localizedName,
+               name.localizedCaseInsensitiveContains("ChatGPT") || name.localizedCaseInsensitiveContains("Codex") {
+                app.activate(options: [.activateAllWindows])
+                return
+            }
+        }
+        let appPaths = [
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/ChatGPT.app"),
+            URL(fileURLWithPath: "/Applications/ChatGPT.app")
+        ]
+        for url in appPaths where FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            return
+        }
     }
 
     func focusAntigravityApp() {
@@ -566,22 +611,31 @@ final class AntigravityMonitor: ObservableObject {
               let modDate = attrs[.modificationDate] as? Date else {
             return
         }
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
 
         if !force,
+           activeTranscript?.sessionID == session.id,
            lastTranscriptPath == path,
            let lastMod = lastTranscriptModDate,
-           modDate <= lastMod {
+           let lastSize = lastTranscriptFileSize,
+           modDate <= lastMod,
+           fileSize == lastSize {
             return
         }
 
         lastTranscriptPath = path
         lastTranscriptModDate = modDate
+        lastTranscriptFileSize = fileSize
         let sessionID = session.id
 
         Task.detached(priority: .utility) {
             let parsed = Self.parseTranscriptTail(url: url, sessionID: sessionID)
             await MainActor.run { [weak self] in
                 guard let self, self.displayedSession?.id == sessionID else { return }
+                if parsed == nil {
+                    self.lastTranscriptModDate = nil
+                    self.lastTranscriptFileSize = nil
+                }
                 self.activeTranscript = parsed
             }
         }
@@ -589,7 +643,7 @@ final class AntigravityMonitor: ObservableObject {
 
     private func refreshBackgroundTaskLogIfNeeded(for session: AgySessionStatus, force: Bool) {
         let sessionID = session.id
-        guard !sessionID.isEmpty, sessionID != "default" else {
+        guard !sessionID.isEmpty, sessionID != "default", !session.isFromChatGPT else {
             if activeBackgroundLog != nil { activeBackgroundLog = nil }
             return
         }
@@ -844,11 +898,15 @@ final class AntigravityMonitor: ObservableObject {
         guard fileSize > 0 else { return nil }
 
         let readSize: UInt64 = min(fileSize, 32 * 1024)
-        try? handle.seek(toOffset: fileSize - readSize)
+        let offset = fileSize - readSize
+        try? handle.seek(toOffset: offset)
         let data = handle.readDataToEndOfFile()
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
 
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        var lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        if offset > 0 && lines.count > 1 {
+            lines.removeFirst()
+        }
         guard let lastLine = lines.last,
               let lineData = lastLine.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
@@ -856,7 +914,14 @@ final class AntigravityMonitor: ObservableObject {
             return nil
         }
 
-        let createdAt = (obj["created_at"] as? String).flatMap { ClockFormatterCache.shared.parseDate($0)?.timeIntervalSince1970 }
+        let createdAt = ((obj["created_at"] as? String) ?? (obj["timestamp"] as? String))
+            .flatMap { ClockFormatterCache.shared.parseDate($0)?.timeIntervalSince1970 }
+
+        if type == "event_msg", let payload = obj["payload"] as? [String: Any],
+           let eventType = payload["type"] as? String {
+            let isFinal = (eventType == "task_complete" || eventType == "turn_aborted")
+            return TranscriptTailCheck(isCompletedFinalReply: isFinal, createdAt: createdAt)
+        }
 
         guard type == "PLANNER_RESPONSE" else {
             return TranscriptTailCheck(isCompletedFinalReply: false, createdAt: createdAt)
@@ -869,19 +934,175 @@ final class AntigravityMonitor: ObservableObject {
         return TranscriptTailCheck(isCompletedFinalReply: isFinal, createdAt: createdAt)
     }
 
-    // MARK: - One-Click Official Antigravity Hook Installer & Health Check
+    // MARK: - One-Click Official Antigravity & ChatGPT Desktop Hook Installer & Health Check
     func checkHookStatus() {
-        let hooksURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/config/hooks.json")
-        guard let data = try? Data(contentsOf: hooksURL),
-              let text = String(data: data, encoding: .utf8) else {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+
+        let hooksURL = home.appendingPathComponent(".gemini/config/hooks.json")
+        if let data = try? Data(contentsOf: hooksURL),
+           let text = String(data: data, encoding: .utf8) {
+            isHookConfigured = text.contains("agy_status_hook.py")
+            if isHookConfigured {
+                syncBundledHookScriptIfOutdated()
+            }
+        } else {
             isHookConfigured = false
+        }
+
+        let chatGPTAppPaths = [
+            home.appendingPathComponent("Applications/ChatGPT.app").path,
+            "/Applications/ChatGPT.app"
+        ]
+        let codexDirPath = home.appendingPathComponent(".codex").path
+        isChatGPTAppInstalled = chatGPTAppPaths.contains { fm.fileExists(atPath: $0) }
+            || fm.fileExists(atPath: codexDirPath)
+
+        let codexHooksURL = home.appendingPathComponent(".codex/hooks.json")
+        if let data = try? Data(contentsOf: codexHooksURL),
+           let text = String(data: data, encoding: .utf8) {
+            isChatGPTHookConfigured = text.contains("chatgpt_status_hook.py")
+            if isChatGPTHookConfigured {
+                syncBundledChatGPTHookScriptIfOutdated()
+            }
+        } else {
+            isChatGPTHookConfigured = false
+        }
+    }
+
+    private func syncBundledChatGPTHookScriptIfOutdated() {
+        let fm = FileManager.default
+        let installedScriptURL = appSupportDir.appendingPathComponent("chatgpt_status_hook.py")
+        let sourceCandidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent("chatgpt_status_hook.py"),
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("hooks/chatgpt_status_hook.py")
+        ]
+        guard let sourceScript = sourceCandidates.compactMap({ $0 }).first(where: { fm.fileExists(atPath: $0.path) }),
+              let sourceData = try? Data(contentsOf: sourceScript) else {
             return
         }
-        isHookConfigured = text.contains("agy_status_hook.py")
-        if isHookConfigured {
-            syncBundledHookScriptIfOutdated()
+        let installedData = try? Data(contentsOf: installedScriptURL)
+        guard installedData != sourceData else { return }
+        try? SecureFileWriter.writeAtomically(sourceData, to: installedScriptURL, permissions: 0o700)
+    }
+
+    func installChatGPTHook() {
+        let fm = FileManager.default
+        let sourceCandidates: [URL?] = [
+            Bundle.main.resourceURL?.appendingPathComponent("chatgpt_status_hook.py"),
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("hooks/chatgpt_status_hook.py")
+        ]
+
+        guard let sourceScript = sourceCandidates.compactMap({ $0 }).first(where: { fm.fileExists(atPath: $0.path) }) else {
+            showHookMessage("未找到内置 Hook 脚本 chatgpt_status_hook.py")
+            return
         }
+
+        let installedScriptURL = appSupportDir.appendingPathComponent("chatgpt_status_hook.py")
+        do {
+            let sourceData = try Data(contentsOf: sourceScript)
+            try SecureFileWriter.writeAtomically(sourceData, to: installedScriptURL, permissions: 0o700)
+        } catch {
+            showHookMessage("复制 ChatGPT Hook 脚本失败：\(error.localizedDescription)")
+            return
+        }
+
+        let codexDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
+        let hooksURL = codexDir.appendingPathComponent("hooks.json")
+
+        do {
+            try fm.createDirectory(at: codexDir, withIntermediateDirectories: true)
+            var root: [String: Any] = [:]
+            if let existingData = try? Data(contentsOf: hooksURL),
+               let existingObj = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+                root = existingObj
+            }
+
+            var hooksDict = (root["hooks"] as? [String: Any]) ?? [:]
+            let quotedScript = ShellSecurity.posixSingleQuote(installedScriptURL.path)
+            let pythonCmd = "/usr/bin/python3"
+
+            let events = [
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreToolUse",
+                "PostToolUse",
+                "PermissionRequest",
+                "Stop",
+                "Interrupt",
+                "SessionEnd",
+                "SubagentStart",
+                "SubagentStop"
+            ]
+
+            for event in events {
+                let quotedEvent = ShellSecurity.posixSingleQuote(event)
+                let notchGroup: [String: Any] = [
+                    "hooks": [
+                        [
+                            "type": "command",
+                            "command": "\(pythonCmd) \(quotedScript) \(quotedEvent)",
+                            "timeout": 5
+                        ]
+                    ]
+                ]
+
+                var existingGroups = (hooksDict[event] as? [[String: Any]]) ?? []
+                // Remove any previous NotchIsland entry so re-running is strictly idempotent
+                existingGroups.removeAll { group in
+                    guard let inner = group["hooks"] as? [[String: Any]] else { return false }
+                    return inner.contains { item in
+                        (item["command"] as? String)?.contains("chatgpt_status_hook.py") == true
+                    }
+                }
+                existingGroups.append(notchGroup)
+                hooksDict[event] = existingGroups
+            }
+
+            root["hooks"] = hooksDict
+            let encoded = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            try encoded.write(to: hooksURL, options: .atomic)
+
+            ensureCodexHooksFeatureEnabled(in: codexDir.appendingPathComponent("config.toml"))
+
+            isChatGPTAppInstalled = true
+            isChatGPTHookConfigured = true
+            showHookMessage("已配置 ChatGPT 桌面版实时同步 Hook")
+        } catch {
+            showHookMessage("写入 ~/.codex/hooks.json 失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func ensureCodexHooksFeatureEnabled(in configURL: URL) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: configURL.path),
+              let content = try? String(contentsOf: configURL, encoding: .utf8) else {
+            return
+        }
+        let lines = content.components(separatedBy: "\n")
+        var inFeatures = false
+        var featuresHeaderIdx: Int?
+        for (idx, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("[") {
+                inFeatures = (trimmed == "[features]")
+                if inFeatures { featuresHeaderIdx = idx }
+                continue
+            }
+            if inFeatures && (trimmed == "hooks = true" || trimmed == "codex_hooks = true") {
+                return
+            }
+        }
+        var mutableLines = lines
+        if let headerIdx = featuresHeaderIdx {
+            mutableLines.insert("hooks = true", at: headerIdx + 1)
+        } else {
+            mutableLines.append("")
+            mutableLines.append("[features]")
+            mutableLines.append("hooks = true")
+        }
+        let updated = mutableLines.joined(separator: "\n")
+        try? updated.data(using: .utf8)?.write(to: configURL, options: .atomic)
     }
 
     private func syncBundledHookScriptIfOutdated() {
@@ -1068,7 +1289,8 @@ final class AntigravityMonitor: ObservableObject {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
 
-        let maxBytes: UInt64 = 384 * 1024
+        // Codex/ChatGPT rollouts embed verbose command outputs, so read a wider tail window
+        let maxBytes: UInt64 = sessionID.hasPrefix("chatgpt-") ? (2 * 1024 * 1024) : (512 * 1024)
         let fileSize = (try? handle.seekToEnd()) ?? 0
         var offset: UInt64 = 0
         if fileSize > maxBytes {
@@ -1079,7 +1301,9 @@ final class AntigravityMonitor: ObservableObject {
         }
 
         let data = handle.readDataToEndOfFile()
-        guard let rawText = String(data: data, encoding: .utf8) else { return nil }
+        // Use lenient UTF-8 decoding because mid-file byte seeks may split a multi-byte character
+        // on the very first partial line, which is discarded immediately below.
+        let rawText = String(decoding: data, as: UTF8.self)
 
         var lines = rawText.split(separator: "\n", omittingEmptySubsequences: true)
         if offset > 0 && !lines.isEmpty {
@@ -1089,18 +1313,34 @@ final class AntigravityMonitor: ObservableObject {
 
         let toolDisplayMap: [String: String] = [
             "run_command": "运行命令",
+            "exec_command": "运行命令",
+            "shell": "运行命令",
+            "shell_command": "运行命令",
+            "Bash": "运行命令",
             "read_file": "读取文件",
+            "Read": "读取文件",
             "view_file": "查看文件",
             "write_file": "创建文件",
+            "Write": "创建文件",
             "write_to_file": "写入文件",
             "edit_file": "编辑代码",
+            "Edit": "编辑代码",
+            "MultiEdit": "批量改代码",
+            "apply_patch": "修改代码",
             "replace_file_content": "修改代码",
             "multi_replace_file_content": "批量改代码",
             "grep_search": "搜索代码",
+            "Grep": "搜索代码",
             "find_by_name": "查找文件",
+            "Glob": "查找文件",
             "search_web": "网页搜索",
+            "web_search": "网页搜索",
+            "WebSearch": "网页搜索",
+            "WebFetch": "读取网页",
             "invoke_subagent": "调用子任务",
+            "Agent": "调用子任务",
             "ask_question": "等待用户选择",
+            "AskUserQuestion": "等待用户选择",
             "ask_permission": "请求权限"
         ]
 
@@ -1124,7 +1364,7 @@ final class AntigravityMonitor: ObservableObject {
                 continue
             }
 
-            let stepIndex = (obj["step_index"] as? Int) ?? timeline.count
+            let stepIndex = (obj["step_index"] as? Int) ?? (obj["ordinal"] as? Int) ?? timeline.count
             let createdAtStr = obj["created_at"] as? String
             let timeStr = formatIsoClock(createdAtStr)
 
@@ -1235,6 +1475,186 @@ final class AntigravityMonitor: ObservableObject {
                         ))
                     }
                 }
+            } else if type == "event_msg" || type == "response_item" || type == "token_usage_record" || type == "session_meta" || type == "turn_context" {
+                // Codex / ChatGPT Desktop rollout JSONL entry
+                let codexTime = formatIsoClock(obj["timestamp"] as? String)
+                guard let payload = obj["payload"] as? [String: Any] else { continue }
+
+                if type == "event_msg", let evType = payload["type"] as? String {
+                    if evType == "task_started" {
+                        if let tsStr = obj["timestamp"] as? String,
+                           let ts = ClockFormatterCache.shared.parseDate(tsStr)?.timeIntervalSince1970 {
+                            latestTurnStartedAt = ts
+                        }
+                        latestSteps = []
+                        latestFocus = ""
+                        latestThinking = ""
+                        changedFilesMap.removeAll()
+                    } else if evType == "thread_settings_applied",
+                              let settings = payload["thread_settings"] as? [String: Any],
+                              let model = settings["model"] as? String, !model.isEmpty {
+                        latestModel = model
+                    } else if evType == "token_count",
+                              let info = payload["info"] as? [String: Any] {
+                        let usage = (info["last_token_usage"] as? [String: Any])
+                            ?? (info["total_token_usage"] as? [String: Any])
+                        if let usage {
+                            let inTok = (usage["input_tokens"] as? Int) ?? 0
+                            let outTok = (usage["output_tokens"] as? Int) ?? 0
+                            let cacheTok = (usage["cached_input_tokens"] as? Int) ?? 0
+                            if inTok + outTok > 0 {
+                                latestTokens = inTok + outTok
+                                latestInputTokens = inTok
+                                latestOutputTokens = outTok
+                                latestCacheReadTokens = cacheTok
+                            }
+                        }
+                    } else if evType == "item_completed",
+                              let item = payload["item"] as? [String: Any],
+                              let itemType = item["type"] as? String,
+                              itemType == "UserMessage",
+                              let contentArr = item["content"] as? [[String: Any]] {
+                        let texts = contentArr.compactMap { part -> String? in
+                            if let txt = part["text"] as? String { return txt }
+                            return nil
+                        }
+                        let joined = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !joined.isEmpty {
+                            timeline.append(AgyTranscriptEntry(
+                                id: "cu-\(stepIndex)",
+                                kind: .user,
+                                text: String(joined.prefix(2000)),
+                                detailTags: [],
+                                timeLabel: codexTime
+                            ))
+                        }
+                    }
+                } else if type == "token_usage_record" {
+                    if let model = payload["model"] as? String, !model.isEmpty {
+                        latestModel = model
+                    }
+                    if let usage = payload["usage"] as? [String: Any] {
+                        let inTok = (usage["input_tokens"] as? Int) ?? 0
+                        let outTok = (usage["output_tokens"] as? Int) ?? 0
+                        let cacheTok = (usage["cached_input_tokens"] as? Int) ?? 0
+                        if inTok + outTok > 0 {
+                            latestTokens = inTok + outTok
+                            latestInputTokens = inTok
+                            latestOutputTokens = outTok
+                            latestCacheReadTokens = cacheTok
+                        }
+                    }
+                } else if type == "response_item", let itemType = payload["type"] as? String {
+                    if itemType == "reasoning", let summaries = payload["summary"] as? [[String: Any]] {
+                        let summaryTexts = summaries.compactMap { ($0["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                            .filter { !$0.isEmpty }
+                        if !summaryTexts.isEmpty {
+                            let cleaned = summaryTexts.joined(separator: "\n")
+                                .replacingOccurrences(of: "**", with: "")
+                            latestThinking = cleaned
+                            if let firstLine = cleaned.split(separator: "\n").first {
+                                latestFocus = String(firstLine.prefix(80))
+                            }
+                        }
+                    } else if itemType == "function_call" || itemType == "custom_tool_call" {
+                        let toolName = (payload["name"] as? String) ?? ""
+                        let rawArgsStr = (payload["arguments"] as? String) ?? (payload["input"] as? String) ?? ""
+                        let argsDict: [String: Any] = {
+                            if let dict = payload["arguments"] as? [String: Any] { return dict }
+                            if let data = rawArgsStr.data(using: .utf8),
+                               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                                return parsed
+                            }
+                            return [:]
+                        }()
+
+                        if toolName == "update_plan", let planArr = argsDict["plan"] as? [[String: Any]] {
+                            let parsedSteps: [AgyStepItem] = planArr.prefix(12).compactMap { item in
+                                guard let stepTitle = (item["step"] as? String) ?? (item["title"] as? String),
+                                      !stepTitle.isEmpty else { return nil }
+                                let rawStatus = ((item["status"] as? String) ?? "pending").lowercased()
+                                let mapped: String
+                                if rawStatus == "completed" || rawStatus == "done" {
+                                    mapped = "done"
+                                } else if rawStatus == "in_progress" || rawStatus == "running" {
+                                    mapped = "in_progress"
+                                } else if rawStatus == "failed" || rawStatus == "error" {
+                                    mapped = "failed"
+                                } else {
+                                    mapped = "pending"
+                                }
+                                return AgyStepItem(title: String(stepTitle.prefix(48)), status: mapped)
+                            }
+                            if !parsedSteps.isEmpty {
+                                latestSteps = parsedSteps
+                            }
+                        } else if !toolName.isEmpty {
+                            var toolTag = toolDisplayMap[toolName] ?? toolName
+                            if toolName == "exec_command" || toolName == "shell" || toolName == "shell_command" {
+                                let cmd: String = {
+                                    if let s = argsDict["cmd"] as? String { return s }
+                                    if let s = argsDict["command"] as? String { return s }
+                                    if let arr = argsDict["command"] as? [String] { return arr.joined(separator: " ") }
+                                    return ""
+                                }()
+                                toolTag = cmd.isEmpty ? "运行命令" : "运行命令: \(String(cmd.prefix(48)))"
+                            } else if toolName == "apply_patch" {
+                                let patchBody = (argsDict["input"] as? String) ?? (argsDict["patch"] as? String) ?? rawArgsStr
+                                let patchFiles = extractApplyPatchFiles(from: patchBody)
+                                for pf in patchFiles {
+                                    changeOrderCounter += 1
+                                    let existing = changedFilesMap[pf.path]
+                                    changedFilesMap[pf.path] = (
+                                        count: (existing?.count ?? 0) + 1,
+                                        isCreated: (existing?.isCreated ?? false) || pf.isCreated,
+                                        order: changeOrderCounter
+                                    )
+                                }
+                                if let first = patchFiles.first {
+                                    toolTag = "修改代码: \(URL(fileURLWithPath: first.path).lastPathComponent)"
+                                } else {
+                                    toolTag = "修改代码"
+                                }
+                            } else if toolName.hasPrefix("mcp__") {
+                                let short = toolName.split(separator: "_").last.map(String.init) ?? toolName
+                                toolTag = "MCP: \(short)"
+                            } else if toolName == "web_search" {
+                                toolTag = "网页搜索"
+                            } else if toolName == "tool_search" {
+                                toolTag = "检索工具"
+                            }
+
+                            timeline.append(AgyTranscriptEntry(
+                                id: "ct-\(stepIndex)",
+                                kind: .tools,
+                                text: toolTag,
+                                detailTags: [toolTag],
+                                timeLabel: codexTime
+                            ))
+                        }
+                    } else if itemType == "message",
+                              let role = payload["role"] as? String,
+                              role == "assistant",
+                              let contentArr = payload["content"] as? [[String: Any]] {
+                        let texts = contentArr.compactMap { part -> String? in
+                            let pt = (part["type"] as? String) ?? ""
+                            if pt == "output_text" || pt == "text", let txt = part["text"] as? String {
+                                return txt
+                            }
+                            return nil
+                        }
+                        let cleanReply = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleanReply.isEmpty {
+                            timeline.append(AgyTranscriptEntry(
+                                id: "ca-\(stepIndex)",
+                                kind: .assistant,
+                                text: String(cleanReply.prefix(4000)),
+                                detailTags: [],
+                                timeLabel: codexTime
+                            ))
+                        }
+                    }
+                }
             }
         }
 
@@ -1259,6 +1679,22 @@ final class AntigravityMonitor: ObservableObject {
             changedFiles: changedFiles,
             entries: recentEntries
         )
+    }
+
+    nonisolated private static func extractApplyPatchFiles(from patchText: String) -> [(path: String, isCreated: Bool)] {
+        guard !patchText.isEmpty else { return [] }
+        var results: [(path: String, isCreated: Bool)] = []
+        for rawLine in patchText.components(separatedBy: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("*** Update File:") {
+                let p = line.replacingOccurrences(of: "*** Update File:", with: "").trimmingCharacters(in: .whitespaces)
+                if !p.isEmpty { results.append((p, false)) }
+            } else if line.hasPrefix("*** Add File:") {
+                let p = line.replacingOccurrences(of: "*** Add File:", with: "").trimmingCharacters(in: .whitespaces)
+                if !p.isEmpty { results.append((p, true)) }
+            }
+        }
+        return results
     }
 
     nonisolated private static func extractUserRequest(_ raw: String) -> String {

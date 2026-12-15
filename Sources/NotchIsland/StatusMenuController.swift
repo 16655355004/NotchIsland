@@ -428,15 +428,19 @@ private struct StatusMenuRootView: View {
     }
 
     private var agySummaryText: String {
-        if !agyEnv.isAntigravityAppInstalled {
-            return "Antigravity: 未安装客户端（点击 AGY 下载）"
-        } else if !agyEnv.isCliInstalled {
-            return "Antigravity: 未安装 agy CLI"
-        } else if let session = agyMonitor.primarySession {
+        if let session = agyMonitor.primarySession {
             if agyMonitor.activeSessionCount > 1 {
-                return "Antigravity: \(agyMonitor.activeSessionCount) 个任务并行中 · \(session.workspace)"
+                return "\(session.providerDisplayName): \(agyMonitor.activeSessionCount) 个任务并行中 · \(session.workspace)"
             }
-            return "Antigravity: \(session.status.displayLabel) · \(session.workspace)"
+            return "\(session.providerDisplayName): \(session.effectiveStatusLabel) · \(session.workspace)"
+        } else if !agyEnv.isAntigravityAppInstalled && !agyMonitor.isChatGPTHookConfigured {
+            return "Antigravity: 未安装客户端（点击 AGY 下载）"
+        } else if !agyEnv.isCliInstalled && !agyMonitor.isChatGPTHookConfigured {
+            return "Antigravity: 未安装 agy CLI"
+        } else if agyMonitor.isHookConfigured && agyMonitor.isChatGPTHookConfigured {
+            return "Antigravity & ChatGPT: 待命中（Hook 已就绪）"
+        } else if agyMonitor.isChatGPTHookConfigured {
+            return "ChatGPT: 待命中（Hook 已就绪）"
         } else {
             return agyMonitor.isHookConfigured ? "Antigravity: 待命中（Hook 已就绪）" : "Antigravity: 未配置 Hook"
         }
@@ -607,6 +611,19 @@ private struct StatusMenuRootView: View {
             onDismiss()
             agyMonitor.installHook()
             notchController?.openTab(.agy, pin: true)
+        }
+
+        if agyMonitor.isChatGPTAppInstalled || agyMonitor.isChatGPTHookConfigured {
+            actionRow(
+                id: "chatgpt-hook-sync",
+                icon: agyMonitor.isChatGPTHookConfigured ? "checkmark.seal.fill" : "bolt.badge.checkmark",
+                iconColor: agyMonitor.isChatGPTHookConfigured ? AIBrand.openai.accentColor : IslandTheme.amber,
+                title: agyMonitor.isChatGPTHookConfigured ? "重新同步 ChatGPT 桌面版实时 Hook" : "一键配置 ChatGPT 桌面版实时 Hook"
+            ) {
+                onDismiss()
+                agyMonitor.installChatGPTHook()
+                notchController?.openTab(.agy, pin: true)
+            }
         }
 
         actionRow(

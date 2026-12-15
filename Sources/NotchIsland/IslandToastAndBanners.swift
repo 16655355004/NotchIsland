@@ -14,6 +14,10 @@ struct AlertToastBannerView: View {
         alert.conversationId.hasPrefix("quota-")
     }
 
+    private var isChatGPTAlert: Bool {
+        alert.conversationId.hasPrefix("chatgpt-") || alert.title.hasPrefix("ChatGPT")
+    }
+
     private var accentColor: Color {
         IslandTheme.color(for: alert.kind)
     }
@@ -36,6 +40,7 @@ struct AlertToastBannerView: View {
     private var cleanTitle: String {
         let stripped = alert.title
             .replacingOccurrences(of: "Antigravity ", with: "")
+            .replacingOccurrences(of: "ChatGPT ", with: "")
             .trimmingCharacters(in: .whitespaces)
         return stripped.isEmpty ? alert.title : stripped
     }
@@ -49,6 +54,21 @@ struct AlertToastBannerView: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(accentColor)
                         Text("模型额度")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.80))
+                    } else if isChatGPTAlert {
+                        if let logo = BrandLogoLoader.logo(for: .openai) {
+                            Image(nsImage: logo)
+                                .resizable()
+                                .interpolation(.high)
+                                .aspectRatio(contentMode: .fit)
+                                .frame(width: 13.5, height: 13.5)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(AIBrand.openai.accentColor)
+                        }
+                        Text("ChatGPT")
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(.white.opacity(0.80))
                     } else {
@@ -129,6 +149,10 @@ struct InlineAlertStrip: View {
 
     private var isQuotaAlert: Bool {
         alert.conversationId.hasPrefix("quota-")
+    }
+
+    private var isChatGPTAlert: Bool {
+        alert.conversationId.hasPrefix("chatgpt-") || alert.title.hasPrefix("ChatGPT")
     }
 
     private var accentColor: Color {

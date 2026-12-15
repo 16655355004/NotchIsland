@@ -386,10 +386,12 @@ struct GoogleNotchLiveActivityView: View {
                 // Left ear: Official AI Brand Logo (Gemini / Claude matching active model) OR glowing timer icon
                 HStack {
                     if agyActive {
-                        let activeModel = agyMonitor.activeTranscript?.latestModel.isEmpty == false
+                        let primary = agyMonitor.primarySession
+                        let matchingTranscriptModel = (agyMonitor.activeTranscript?.sessionID == primary?.id && agyMonitor.activeTranscript?.latestModel.isEmpty == false)
                             ? agyMonitor.activeTranscript?.latestModel
-                            : agyMonitor.primarySession?.model
-                        let activeBrand = AIBrand.resolve(modelName: activeModel)
+                            : nil
+                        let activeModel = matchingTranscriptModel ?? primary?.model
+                        let activeBrand = AIBrand.resolve(modelName: activeModel, source: primary?.source)
                         let pulse = 1.0 + 0.055 * sin(phase.truncatingRemainder(dividingBy: 3600.0) * 2.8)
                         HStack(alignment: .bottom, spacing: 2) {
                             if let brandLogo = BrandLogoLoader.logo(for: activeBrand) {

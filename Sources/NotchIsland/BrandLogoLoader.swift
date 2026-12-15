@@ -4,11 +4,13 @@ import SwiftUI
 enum AIBrand: String, CaseIterable {
     case gemini = "logo-gemini.png"
     case claude = "logo-claude.png"
+    case openai = "logo-openai.png"
 
     var displayName: String {
         switch self {
         case .gemini: return "Gemini"
         case .claude: return "Claude"
+        case .openai: return "ChatGPT"
         }
     }
 
@@ -16,15 +18,23 @@ enum AIBrand: String, CaseIterable {
         switch self {
         case .gemini: return Color(red: 0.36, green: 0.72, blue: 1.0)
         case .claude: return Color(red: 0.85, green: 0.47, blue: 0.34)
+        case .openai: return Color(red: 0.08, green: 0.76, blue: 0.58)
         }
     }
 
-    static func resolve(modelName: String?) -> AIBrand {
+    static func resolve(modelName: String?, source: String? = nil) -> AIBrand {
+        if let src = source?.lowercased(), src == "chatgpt" || src == "codex" || src == "openai" {
+            return .openai
+        }
         guard let raw = modelName?.lowercased(), !raw.isEmpty else {
             return .gemini
         }
         if raw.contains("claude") || raw.contains("opus") || raw.contains("sonnet") || raw.contains("haiku") || raw.contains("anthropic") {
             return .claude
+        }
+        if raw.contains("gpt") || raw.contains("openai") || raw.contains("codex") || raw.contains("chatgpt")
+            || raw.contains("o1") || raw.contains("o3") || raw.contains("o4") || raw.contains("astra") {
+            return .openai
         }
         return .gemini
     }

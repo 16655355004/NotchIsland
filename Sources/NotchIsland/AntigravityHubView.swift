@@ -495,9 +495,12 @@ struct AntigravityHubView: View {
 
     // MARK: - Top Sub-Mode Switcher
     private var headerActiveBrand: AIBrand {
-        let modelName = monitor.activeTranscript?.latestModel
-            ?? monitor.displayedSession?.model
-        return AIBrand.resolve(modelName: modelName)
+        let session = monitor.displayedSession
+        let transcriptModel = (monitor.activeTranscript?.sessionID == session?.id)
+            ? monitor.activeTranscript?.latestModel
+            : nil
+        let modelName = (transcriptModel?.isEmpty == false) ? transcriptModel : session?.model
+        return AIBrand.resolve(modelName: modelName, source: session?.source)
     }
 
     private var subModeHeaderBar: some View {
@@ -583,6 +586,29 @@ struct AntigravityHubView: View {
                         }
                         .buttonStyle(.plain)
                         .help("自动将只读状态 Hook 注册到 ~/.gemini/config/hooks.json")
+                    } else if monitor.isChatGPTAppInstalled && !monitor.isChatGPTHookConfigured {
+                        Button(action: { monitor.installChatGPTHook() }) {
+                            HStack(spacing: 3) {
+                                if let logo = BrandLogoLoader.logo(for: .openai) {
+                                    Image(nsImage: logo)
+                                        .resizable()
+                                        .interpolation(.high)
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(width: 9.5, height: 9.5)
+                                } else {
+                                    Image(systemName: "bolt.badge.checkmark")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                }
+                                Text("接入 ChatGPT")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundStyle(AIBrand.openai.accentColor)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(AIBrand.openai.accentColor.opacity(0.16)))
+                        }
+                        .buttonStyle(.plain)
+                        .help("自动将只读状态 Hook 注册到 ~/.codex/hooks.json，同步桌面版 ChatGPT 任务进度")
                     }
 
                     if monitor.displayedSession != nil {
@@ -609,10 +635,15 @@ struct AntigravityHubView: View {
                     }
 
                     Button(action: { monitor.focusSession(monitor.displayedSession) }) {
+                        let focusTitle: String = {
+                            if monitor.displayedSession?.isFromChatGPT == true { return "切回 ChatGPT" }
+                            if monitor.displayedSession?.isFromAgySpark == true { return "切回 AGYSpark" }
+                            return "切回窗口"
+                        }()
                         HStack(spacing: 3) {
                             Image(systemName: "arrow.up.forward.app")
                                 .font(.system(size: 9, weight: .semibold))
-                            Text(monitor.displayedSession?.isFromAgySpark == true ? "切回 AGYSpark" : "切回窗口")
+                            Text(focusTitle)
                                 .font(.system(size: 9.5, weight: .medium))
                         }
                         .foregroundStyle(.white.opacity(0.82))
@@ -717,7 +748,7 @@ struct AntigravityHubView: View {
             if let sm = session?.model, !sm.isEmpty { return sm }
             return nil
         }()
-        let activeBrand = AIBrand.resolve(modelName: activeModelName)
+        let activeBrand = AIBrand.resolve(modelName: activeModelName, source: session?.source)
         let brandLogo = BrandLogoLoader.logo(for: activeBrand)
 
         return Group {
@@ -941,15 +972,24 @@ struct AntigravityHubView: View {
 
                                     WheelFriendlyHorizontalScrollView {
                                         HStack(spacing: 4) {
-                                            ForEach(monitor.sessions.prefix(6)) { item in
+                                            ForEach(monitor.sessions.prefix(8)) { item in
                                                 let selected = item.id == session.id
                                                 let dot = colorForState(item.status)
                                                 let isLive = item.status == .running || item.status == .needsApproval
+                                                let itemBrand = AIBrand.resolve(modelName: item.model, source: item.source)
                                                 Button(action: { monitor.selectSession(item.id) }) {
                                                     HStack(spacing: 3.5) {
                                                         Circle()
                                                             .fill(dot)
                                                             .frame(width: 5, height: 5)
+                                                        if let itemLogo = BrandLogoLoader.logo(for: itemBrand) {
+                                                            Image(nsImage: itemLogo)
+                                                                .resizable()
+                                                                .interpolation(.high)
+                                                                .aspectRatio(contentMode: .fit)
+                                                                .frame(width: 9, height: 9)
+                                                                .opacity(selected ? 0.95 : 0.72)
+                                                        }
                                                         Text(item.title.isEmpty ? item.workspace : item.title)
                                                             .font(.system(size: 9, weight: selected ? .semibold : .regular))
                                                             .foregroundStyle(selected ? .white : .white.opacity(isLive ? 0.78 : 0.55))
@@ -967,6 +1007,7 @@ struct AntigravityHubView: View {
                                                     )
                                                 }
                                                 .buttonStyle(.plain)
+                                                .help("\(item.providerDisplayName) · \(item.title.isEmpty ? item.workspace : item.title)")
                                             }
                                         }
                                     }
@@ -1169,9 +1210,9 @@ struct AntigravityHubView: View {
 
             if monitor.sessions.count > 1 {
                 Menu {
-                    ForEach(monitor.sessions.prefix(6)) { item in
+                    ForEach(monitor.sessions.prefix(8)) { item in
                         Button(action: { monitor.selectSession(item.id) }) {
-                            Text((item.id == session.id ? "✓ " : "") + (item.title.isEmpty ? item.workspace : item.title))
+                            Text((item.id == session.id ? "✓ " : "") + "[\(item.providerDisplayName)] " + (item.title.isEmpty ? item.workspace : item.title))
                         }
                     }
                 } label: {
