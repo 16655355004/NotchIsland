@@ -231,7 +231,7 @@ private struct MemoryAndSwapCardView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(metrics.isCleaning)
-                .help("安全释放闲置与可回收内存缓存")
+                .help("安全释放闲置缓存，并自动为微信/QQ 等可瘦身应用清理附属子进程（主程序不掉线）")
             }
         }
         .padding(.horizontal, 12)
@@ -433,6 +433,11 @@ private struct TopAppsMemoryListView: View {
                             icon: metrics.icon(for: app),
                             isHovered: hoveredID == app.id,
                             isQuitArmed: armedQuitID == app.id,
+                            isTrimming: metrics.trimmingAppID == app.id || (metrics.isCleaning && app.canTrim),
+                            onTrim: {
+                                armedQuitID = nil
+                                metrics.trimApp(app)
+                            },
                             onQuit: {
                                 if armedQuitID == app.id {
                                     disarmTask?.cancel()
@@ -479,6 +484,8 @@ private struct AppMemoryRowView: View {
     let icon: NSImage
     let isHovered: Bool
     let isQuitArmed: Bool
+    let isTrimming: Bool
+    let onTrim: () -> Void
     let onQuit: () -> Void
 
     private var barColor: Color {
@@ -489,6 +496,8 @@ private struct AppMemoryRowView: View {
     }
 
     var body: some View {
+        let showDualActions = app.canTrim && (isHovered || isQuitArmed || isTrimming)
+
         HStack(spacing: 8) {
             Image(nsImage: icon)
                 .resizable()
@@ -511,6 +520,15 @@ private struct AppMemoryRowView: View {
                             .padding(.vertical, 0.5)
                             .background(Capsule().fill(Color.white.opacity(0.08)))
                     }
+
+                    if app.canTrim {
+                        Text("可瘦身")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(IslandTheme.greenBright.opacity(0.92))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 0.5)
+                            .background(Capsule().fill(IslandTheme.green.opacity(0.16)))
+                    }
                 }
 
                 ZStack(alignment: .leading) {
@@ -523,55 +541,95 @@ private struct AppMemoryRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 6) {
-                Text(SystemMetricsMonitor.formatBytes(app.bytes))
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.88))
-                    .frame(width: 54, alignment: .trailing)
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    Text(SystemMetricsMonitor.formatBytes(app.bytes))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.88))
+                        .frame(width: 54, alignment: .trailing)
 
-                ZStack(alignment: .trailing) {
-                    Text(app.percentText)
-                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(barColor.opacity(0.95))
-                        .opacity((isHovered || isQuitArmed) && !app.isProtected ? 0 : 1)
+                    ZStack(alignment: .trailing) {
+                        Text(app.percentText)
+                            .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(barColor.opacity(0.95))
+                            .opacity((isHovered || isQuitArmed) && !app.isProtected ? 0 : 1)
 
-                    if !app.isProtected {
-                        Button(action: onQuit) {
-                            Text(isQuitArmed ? "确认?" : "关闭")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(isQuitArmed ? Color.white : Color(red: 1.0, green: 0.44, blue: 0.48))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule().fill(
-                                        isQuitArmed
-                                            ? IslandTheme.red.opacity(0.88)
-                                            : IslandTheme.red.opacity(0.22)
-                                    )
-                                )
+                        if !app.isProtected && !app.canTrim {
+                            quitButton
+                                .opacity((isHovered || isQuitArmed) ? 1 : 0)
+                                .allowsHitTesting(isHovered || isQuitArmed)
+                        }
+                    }
+                    .frame(width: 44, alignment: .trailing)
+                }
+                .opacity(showDualActions ? 0 : 1)
+                .allowsHitTesting(!showDualActions)
+
+                if app.canTrim {
+                    HStack(spacing: 4) {
+                        Button(action: onTrim) {
+                            HStack(spacing: 2.5) {
+                                if isTrimming {
+                                    ProgressView()
+                                        .scaleEffect(0.38)
+                                        .frame(width: 9, height: 9)
+                                }
+                                Text(isTrimming ? "瘦身…" : "瘦身")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            .foregroundStyle(IslandTheme.greenBright)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(IslandTheme.green.opacity(0.22))
+                                    .overlay(Capsule().stroke(IslandTheme.green.opacity(0.36), lineWidth: 0.5))
+                            )
                         }
                         .buttonStyle(.plain)
-                        .opacity((isHovered || isQuitArmed) ? 1 : 0)
-                        .allowsHitTesting(isHovered || isQuitArmed)
-                        .help(
-                            isQuitArmed
-                                ? (app.isCLIProcess && app.processCount > 1
-                                    ? "再次点击将终止全部 \(app.processCount) 个 \(app.name) 进程"
-                                    : "再次点击确认关闭 \(app.name)")
-                                : (app.isCLIProcess && app.processCount > 1
-                                    ? "将终止全部 \(app.processCount) 个 \(app.name) 进程（需点击两次确认）"
-                                    : "优雅退出 \(app.name) 释放内存")
-                        )
+                        .disabled(isTrimming)
+                        .help("安全清理 \(app.trimLabel ?? "附属子进程")（约 \(SystemMetricsMonitor.formatBytes(app.trimmableBytes))，主程序不掉线）")
+
+                        quitButton
                     }
+                    .opacity(showDualActions ? 1 : 0)
+                    .allowsHitTesting(showDualActions)
                 }
-                .frame(width: 44, alignment: .trailing)
             }
+            .frame(width: 104, alignment: .trailing)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5.5)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(isHovered ? IslandTheme.rowHoverFill : IslandTheme.rowFill)
+        )
+    }
+
+    private var quitButton: some View {
+        Button(action: onQuit) {
+            Text(isQuitArmed ? "确认?" : "关闭")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isQuitArmed ? Color.white : Color(red: 1.0, green: 0.44, blue: 0.48))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule().fill(
+                        isQuitArmed
+                            ? IslandTheme.red.opacity(0.88)
+                            : IslandTheme.red.opacity(0.22)
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .help(
+            isQuitArmed
+                ? (app.isCLIProcess && app.processCount > 1
+                    ? "再次点击将终止全部 \(app.processCount) 个 \(app.name) 进程"
+                    : "再次点击确认关闭 \(app.name)")
+                : (app.isCLIProcess && app.processCount > 1
+                    ? "将终止全部 \(app.processCount) 个 \(app.name) 进程（需点击两次确认）"
+                    : "优雅退出 \(app.name) 释放内存")
         )
     }
 }

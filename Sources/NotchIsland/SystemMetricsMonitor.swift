@@ -58,6 +58,9 @@ struct AppMemoryUsage: Identifiable, Equatable {
     let bytes: UInt64
     let processCount: Int
     let pids: [Int32]
+    let trimmablePids: [Int32]
+    let trimmableBytes: UInt64
+    let trimLabel: String?
     let totalPhysicalMemory: UInt64
     let isProtected: Bool
 
@@ -73,6 +76,10 @@ struct AppMemoryUsage: Identifiable, Equatable {
     var isCLIProcess: Bool {
         bundlePath == nil
     }
+
+    var canTrim: Bool {
+        !isProtected && !trimmablePids.isEmpty && trimmableBytes >= 30 * 1024 * 1024
+    }
 }
 
 @MainActor
@@ -84,6 +91,7 @@ final class SystemMetricsMonitor: ObservableObject {
     @Published private(set) var netDownloadBytesPerSec: UInt64 = 0
     @Published private(set) var netUploadBytesPerSec: UInt64 = 0
     @Published private(set) var isCleaning: Bool = false
+    @Published private(set) var trimmingAppID: String?
     @Published private(set) var cleanResultMessage: String?
 
     private var timer: Timer?
@@ -242,17 +250,80 @@ final class SystemMetricsMonitor: ObservableObject {
         }
     }
 
+    /// Safely terminates only whitelisted self-restarting auxiliary helper processes (e.g. QQEXDOC, WeChatAppEx)
+    /// without quitting the main app or interrupting active chat sessions.
+    func trimApp(_ app: AppMemoryUsage) {
+        guard app.canTrim, trimmingAppID == nil, !isCleaning else { return }
+        trimmingAppID = app.id
+        let appName = app.name
+        let targetPids = app.trimmablePids
+        let beforeAppBytes = app.bytes
+        let estimatedBytes = app.trimmableBytes
+        let targetID = app.id
+
+        showCleanFeedback("正在为 \(appName) 瘦身…")
+
+        Task.detached(priority: .userInitiated) {
+            let terminatedCount = Self.terminateHelperPIDsSafely(targetPids)
+            try? await Task.sleep(for: .milliseconds(1000))
+            let totalMem = ProcessInfo.processInfo.physicalMemory
+            let afterSnapshot = Self.readMemorySnapshot()
+            let updatedApps = Self.scanGroupedAppMemory(totalPhysicalMemory: totalMem)
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.trimmingAppID = nil
+                self.snapshot = afterSnapshot
+                self.topApps = updatedApps
+
+                if terminatedCount == 0 {
+                    self.showCleanFeedback("\(appName) 当前无需瘦身")
+                    return
+                }
+                let afterAppBytes = updatedApps.first(where: { $0.id == targetID })?.bytes ?? beforeAppBytes
+                let actualDrop = beforeAppBytes > afterAppBytes ? (beforeAppBytes - afterAppBytes) : estimatedBytes
+                self.showCleanFeedback("已为 \(appName) 瘦身约 \(Self.formatBytes(actualDrop))（未掉线）")
+            }
+        }
+    }
+
+    nonisolated private static func terminateHelperPIDsSafely(_ pids: [Int32]) -> Int {
+        var sent = 0
+        for pid in pids where pid > 1 {
+            if Darwin.kill(pid, SIGTERM) == 0 {
+                sent += 1
+            }
+        }
+        return sent
+    }
+
     /// Safe user-space macOS memory reclamation (no root/sudo required).
-    /// Applies a short, strictly-bounded memory pressure pulse that stops immediately before swap
-    /// grows or critical pressure is reached, nudging macOS & idle apps to flush purgeable/cached pools.
+    /// Also safely trims whitelisted self-restarting auxiliary helpers (e.g. QQEXDOC, WeChatAppEx)
+    /// and applies a short, strictly-bounded memory pressure pulse to flush purgeable/cached pools.
     func reclaimMemory() {
-        guard !isCleaning else { return }
+        guard !isCleaning, trimmingAppID == nil else { return }
         isCleaning = true
-        cleanResultMessage = "正在整理闲置缓存…"
+        cleanResultMessage = "正在整理缓存并瘦身…"
 
         let beforeSnapshot = Self.readMemorySnapshot()
 
         Task.detached(priority: .userInitiated) {
+            let totalMem = beforeSnapshot.totalBytes
+            let beforeApps = Self.scanGroupedAppMemory(totalPhysicalMemory: totalMem)
+            let trimTargets = beforeApps.filter(\.canTrim)
+            let trimTargetIDs = Set(trimTargets.map(\.id))
+            let trimBeforeBytes = trimTargets.reduce(UInt64(0)) { $0 + $1.bytes }
+            let trimNames = trimTargets.map(\.name)
+
+            var trimmedAny = false
+            if !trimTargets.isEmpty {
+                let helperPids = trimTargets.flatMap(\.trimmablePids)
+                trimmedAny = Self.terminateHelperPIDsSafely(helperPids) > 0
+                if trimmedAny {
+                    try? await Task.sleep(for: .milliseconds(650))
+                }
+            }
+
             Self.performSafePressureReclaim(initial: beforeSnapshot)
             try? await Task.sleep(for: .milliseconds(450))
 
@@ -269,12 +340,20 @@ final class SystemMetricsMonitor: ObservableObject {
                     ? (beforeSnapshot.usedBytes - afterSnapshot.usedBytes) : 0
                 let freedCached = beforeSnapshot.cachedBytes > afterSnapshot.cachedBytes
                     ? (beforeSnapshot.cachedBytes - afterSnapshot.cachedBytes) : 0
-                let totalReclaimed = max(freedUsed, freedCached)
+                let trimAfterBytes = updatedApps.filter { trimTargetIDs.contains($0.id) }.reduce(UInt64(0)) { $0 + $1.bytes }
+                let freedTrimmed = trimBeforeBytes > trimAfterBytes ? (trimBeforeBytes - trimAfterBytes) : 0
+                let totalReclaimed = max(freedUsed, freedCached, freedTrimmed)
+
+                let trimPrefix = (trimmedAny && !trimNames.isEmpty)
+                    ? "已瘦身 \(trimNames.joined(separator: "、")) · "
+                    : ""
 
                 if freedUsed >= 48 * 1024 * 1024 {
-                    self.showCleanFeedback("已释放 \(Self.formatBytes(freedUsed)) · 当前 \(afterSnapshot.usagePercent)%")
+                    self.showCleanFeedback("\(trimPrefix)释放 \(Self.formatBytes(freedUsed)) · 当前 \(afterSnapshot.usagePercent)%")
                 } else if totalReclaimed >= 48 * 1024 * 1024 {
-                    self.showCleanFeedback("已清理 \(Self.formatBytes(totalReclaimed)) 闲置缓存 · 当前 \(afterSnapshot.usagePercent)%")
+                    self.showCleanFeedback("\(trimPrefix)清理 \(Self.formatBytes(totalReclaimed)) · 当前 \(afterSnapshot.usagePercent)%")
+                } else if trimmedAny && !trimNames.isEmpty {
+                    self.showCleanFeedback("已为 \(trimNames.joined(separator: "、")) 瘦身并整理缓存 · 当前 \(afterSnapshot.usagePercent)%")
                 } else {
                     self.showCleanFeedback("缓存已整理 · 可关闭下方高占用 App 释放更多")
                 }
@@ -371,6 +450,36 @@ final class SystemMetricsMonitor: ObservableObject {
             var bundlePath: String?
             var bytes: UInt64
             var pids: [Int32]
+            var trimmablePids: [Int32]
+            var trimmableBytes: UInt64
+            var trimLabel: String?
+        }
+
+        // Strict whitelist of self-restarting embedded mini-app / document browser helpers
+        // that can be safely terminated without logging out or disrupting the main app.
+        func safeHelperLabel(bundleName: String, comm: String) -> String? {
+            let lowerBundle = bundleName.lowercased()
+            let execName = URL(fileURLWithPath: comm).lastPathComponent
+            let lowerExec = execName.lowercased()
+
+            if lowerBundle == "wechat" || lowerBundle == "微信" {
+                if comm.contains("WeChatAppEx") || lowerExec == "weapp" {
+                    return "小程序与内置浏览器进程"
+                }
+            } else if lowerBundle == "qq" {
+                if comm.contains("QQEXDOC") {
+                    return "腾讯文档常驻浏览器进程"
+                }
+            } else if lowerBundle == "企业微信" || lowerBundle == "wecom" || lowerBundle == "wework" {
+                if comm.contains("WeWorkAppEx") || comm.contains("WeChatAppEx") {
+                    return "微文档与内置浏览器进程"
+                }
+            } else if lowerBundle == "dingtalk" || lowerBundle == "钉钉" {
+                if comm.contains("DingTalkMiniApp") || lowerExec.contains("miniapp") {
+                    return "小程序渲染子进程"
+                }
+            }
+            return nil
         }
 
         var grouped: [String: Accumulator] = [:]
@@ -423,16 +532,28 @@ final class SystemMetricsMonitor: ObservableObject {
                 displayName = execName
             }
 
+            let helperLabel = bundlePath != nil ? safeHelperLabel(bundleName: displayName, comm: comm) : nil
+
             if var existing = grouped[groupKey] {
                 existing.bytes += bytes
                 existing.pids.append(pid)
+                if let helperLabel {
+                    existing.trimmablePids.append(pid)
+                    existing.trimmableBytes += bytes
+                    if existing.trimLabel == nil {
+                        existing.trimLabel = helperLabel
+                    }
+                }
                 grouped[groupKey] = existing
             } else {
                 grouped[groupKey] = Accumulator(
                     name: displayName,
                     bundlePath: bundlePath,
                     bytes: bytes,
-                    pids: [pid]
+                    pids: [pid],
+                    trimmablePids: helperLabel != nil ? [pid] : [],
+                    trimmableBytes: helperLabel != nil ? bytes : 0,
+                    trimLabel: helperLabel
                 )
             }
         }
@@ -453,6 +574,9 @@ final class SystemMetricsMonitor: ObservableObject {
                 bytes: acc.bytes,
                 processCount: acc.pids.count,
                 pids: acc.pids,
+                trimmablePids: acc.trimmablePids,
+                trimmableBytes: acc.trimmableBytes,
+                trimLabel: acc.trimLabel,
                 totalPhysicalMemory: totalPhysicalMemory,
                 isProtected: isProtected
             )
