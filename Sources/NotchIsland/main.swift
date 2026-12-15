@@ -75,6 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if notchController?.state.mode != .expanded {
+            notchController?.toggleManualExpand()
+        }
+        return false
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         statusMenuController?.stop()
         hotKeyManager.stop()

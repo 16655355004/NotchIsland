@@ -16,3 +16,4 @@ NotchIsland.app/
 
 __pycache__/
 *.pyc
+.openbitfun/

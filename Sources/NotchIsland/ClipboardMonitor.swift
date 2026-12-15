@@ -1,6 +1,8 @@
 import AppKit
 import Combine
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 struct ClipboardEntry: Identifiable, Equatable {
     enum Kind: String, Codable, Equatable {
@@ -131,26 +133,66 @@ final class ClipboardMonitor: ObservableObject {
         timer = nil
     }
 
+    nonisolated static let imageFileExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp"
+    ]
+
+    nonisolated static func isImageFileURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        return imageFileExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    nonisolated static func isAppCacheOrTempPath(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        let path = url.path
+        let markers = [
+            "/Library/Containers/",
+            "/Library/Group Containers/",
+            "/Library/Caches/",
+            "/Library/Application Support/",
+            "/var/folders/",
+            "/private/var/folders/",
+            "/tmp/",
+            "/private/tmp/"
+        ]
+        return markers.contains { path.contains($0) }
+    }
+
     func imageURL(for entry: ClipboardEntry) -> URL? {
         guard let name = entry.imageFileName, !name.isEmpty else { return nil }
         let url = imagesDir.appendingPathComponent(name)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    /// Returns a readable image file URL for `.image` entries as well as single local image `.file` entries.
+    func previewableImageURL(for entry: ClipboardEntry) -> URL? {
+        if entry.kind == .image {
+            return imageURL(for: entry)
+        }
+        if entry.kind == .file,
+           let urls = entry.fileURLs,
+           urls.count == 1,
+           let single = urls.first,
+           Self.isImageFileURL(single),
+           FileManager.default.fileExists(atPath: single.path) {
+            return single
+        }
+        return nil
+    }
+
     /// Fast O(1) memory-only cache lookup (never blocks main thread with disk I/O).
     func cachedImageInMemory(for entry: ClipboardEntry) -> NSImage? {
-        guard entry.kind == .image else { return nil }
+        guard previewableImageURL(for: entry) != nil else { return nil }
         return imageCache.object(forKey: entry.id as NSUUID)
     }
 
     /// Asynchronously loads & decodes a clipboard image off the main thread, caching it in bounded RAM.
     func loadImageAsync(for entry: ClipboardEntry) async -> NSImage? {
-        guard entry.kind == .image else { return nil }
         let key = entry.id as NSUUID
         if let cached = imageCache.object(forKey: key) {
             return cached
         }
-        guard let url = imageURL(for: entry) else { return nil }
+        guard let url = previewableImageURL(for: entry) else { return nil }
 
         let decodedPayload: (cgImage: CGImage, size: NSSize)? = await Task.detached(priority: .userInitiated) {
             guard let img = NSImage(contentsOf: url),
@@ -168,12 +210,11 @@ final class ClipboardMonitor: ObservableObject {
     }
 
     func cachedImage(for entry: ClipboardEntry) -> NSImage? {
-        guard entry.kind == .image else { return nil }
         let key = entry.id as NSUUID
         if let cached = imageCache.object(forKey: key) {
             return cached
         }
-        guard let url = imageURL(for: entry),
+        guard let url = previewableImageURL(for: entry),
               let img = NSImage(contentsOf: url) else {
             return nil
         }
@@ -323,9 +364,29 @@ final class ClipboardMonitor: ObservableObject {
             return
         }
 
-        // 1. Copied Finder files
+        let rawPNGData = pb.data(forType: .png)
+        let rawTIFFData = rawPNGData == nil ? pb.data(forType: .tiff) : nil
+
+        // 1. Copied files — detect WeChat / QQ / IM screenshot & cached image URLs and promote them to `.image`
+        //    so they render as real images (with OCR & persistent PNG snapshot) instead of ugly sandbox paths.
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
+            if urls.count == 1, let singleURL = urls.first {
+                let isCacheOrTemp = Self.isAppCacheOrTempPath(singleURL)
+                let isImageExt = Self.isImageFileURL(singleURL)
+                let isAppCachedImage = isCacheOrTemp && (isImageExt || rawPNGData != nil || rawTIFFData != nil)
+                let isImageWithPNGPayload = isImageExt && rawPNGData != nil
+
+                if isAppCachedImage || isImageWithPNGPayload {
+                    captureImageAsync(
+                        rawPNGData: rawPNGData,
+                        rawTIFFData: rawTIFFData,
+                        sourceFileURL: isImageExt ? singleURL : nil
+                    )
+                    return
+                }
+            }
+
             let names = urls.map { $0.lastPathComponent }
             let preview = names.count == 1 ? names[0] : "\(names[0]) 等 \(names.count) 项"
             let pathText = urls.map { $0.path }.joined(separator: "\n")
@@ -343,9 +404,13 @@ final class ClipboardMonitor: ObservableObject {
             return
         }
 
-        // 2. Plain text / URL
+        // 2. Plain text / URL (skip dummy filename/path string when an app also placed a PNG screenshot on pasteboard)
         if let rawText = pb.string(forType: .string) {
             let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if rawPNGData != nil && Self.looksLikeCopiedImageFilenameOrPath(trimmed) {
+                captureImageAsync(rawPNGData: rawPNGData, rawTIFFData: nil, sourceFileURL: nil)
+                return
+            }
             guard !trimmed.isEmpty else { return }
 
             let singleLinePreview = trimmed
@@ -374,70 +439,101 @@ final class ClipboardMonitor: ObservableObject {
         }
 
         // 3. Copied image -> offload PNG encoding, dedupe & disk I/O off the main thread
-        let rawPNGData = pb.data(forType: .png)
-        let rawTIFFData = rawPNGData == nil ? pb.data(forType: .tiff) : nil
         if rawPNGData != nil || rawTIFFData != nil {
-            let existingImageCandidates: [(id: UUID, byteCount: Int, url: URL)] = items.compactMap { item in
-                guard item.kind == .image,
-                      let count = item.imageByteCount,
-                      let url = imageURL(for: item) else { return nil }
-                return (item.id, count, url)
-            }
-            let targetImagesDir = imagesDir
+            captureImageAsync(rawPNGData: rawPNGData, rawTIFFData: rawTIFFData, sourceFileURL: nil)
+        }
+    }
 
-            Task.detached(priority: .utility) { [weak self] in
-                let pngData: Data?
-                if let existingPNG = rawPNGData, existingPNG.count <= 12 * 1024 * 1024 {
-                    pngData = existingPNG
-                } else if let tiff = rawTIFFData,
-                          tiff.count <= 20 * 1024 * 1024,
-                          let rep = NSBitmapImageRep(data: tiff),
-                          let converted = rep.representation(using: .png, properties: [:]) {
-                    pngData = converted
-                } else {
-                    pngData = nil
+    nonisolated private static func looksLikeCopiedImageFilenameOrPath(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains("\n") else { return false }
+        let lower = text.lowercased()
+        let hasImageExt = imageFileExtensions.contains { lower.hasSuffix(".\($0)") }
+        return hasImageExt && (text.hasPrefix("/") || text.hasPrefix("file://") || !text.contains(" "))
+    }
+
+    nonisolated private static func encodeImageToPNG(_ sourceData: Data) -> (pngData: Data, width: Int, height: Int)? {
+        guard let imageSource = CGImageSourceCreateWithData(sourceData as CFData, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+            return nil
+        }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return (out as Data, cgImage.width, cgImage.height)
+    }
+
+    private func captureImageAsync(rawPNGData: Data?, rawTIFFData: Data?, sourceFileURL: URL?) {
+        let existingImageCandidates: [(id: UUID, byteCount: Int, url: URL)] = items.compactMap { item in
+            guard item.kind == .image,
+                  let count = item.imageByteCount,
+                  let url = imageURL(for: item) else { return nil }
+            return (item.id, count, url)
+        }
+        let targetImagesDir = imagesDir
+
+        Task.detached(priority: .utility) { [weak self] in
+            let maxPNGBytes = 20 * 1024 * 1024
+            let resolved: (pngData: Data, width: Int, height: Int)? = {
+                if let existingPNG = rawPNGData, existingPNG.count <= maxPNGBytes,
+                   let source = CGImageSourceCreateWithData(existingPNG as CFData, nil),
+                   let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                    return (existingPNG, cg.width, cg.height)
                 }
-
-                guard let data = pngData, !data.isEmpty, data.count <= 12 * 1024 * 1024 else { return }
-
-                // Off-main-thread duplicate image check
-                if let matched = existingImageCandidates.first(where: { candidate in
-                    candidate.byteCount == data.count && (try? Data(contentsOf: candidate.url)) == data
-                }) {
-                    await MainActor.run { [weak self] in
-                        self?.promoteExistingImage(id: matched.id)
-                    }
-                    return
+                if let fileURL = sourceFileURL,
+                   let fileData = try? Data(contentsOf: fileURL),
+                   fileData.count <= 24 * 1024 * 1024,
+                   let converted = Self.encodeImageToPNG(fileData),
+                   converted.pngData.count <= maxPNGBytes {
+                    return converted
                 }
-
-                guard let rep = NSBitmapImageRep(data: data) else { return }
-                let pixelWidth = rep.pixelsWide > 0 ? rep.pixelsWide : Int(rep.size.width)
-                let pixelHeight = rep.pixelsHigh > 0 ? rep.pixelsHigh : Int(rep.size.height)
-
-                let entryID = UUID()
-                let fileName = "\(entryID.uuidString).png"
-                let targetFile = targetImagesDir.appendingPathComponent(fileName)
-                do {
-                    try SecureFileWriter.writeAtomically(data, to: targetFile, permissions: 0o600)
-                } catch {
-                    return
+                if let tiff = rawTIFFData,
+                   tiff.count <= 28 * 1024 * 1024,
+                   let converted = Self.encodeImageToPNG(tiff),
+                   converted.pngData.count <= maxPNGBytes {
+                    return converted
                 }
+                return nil
+            }()
 
-                let preview = "图片 (\(pixelWidth) × \(pixelHeight))"
+            guard let resolved, !resolved.pngData.isEmpty else { return }
+            let data = resolved.pngData
+
+            // Off-main-thread duplicate image check
+            if let matched = existingImageCandidates.first(where: { candidate in
+                candidate.byteCount == data.count && (try? Data(contentsOf: candidate.url)) == data
+            }) {
                 await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.insertEntry(ClipboardEntry(
-                        id: entryID,
-                        kind: .image,
-                        preview: preview,
-                        fullText: nil,
-                        fileURLs: nil,
-                        imageFileName: fileName,
-                        imageByteCount: data.count,
-                        timestamp: Date(),
-                        isPinned: false
-                    ))
+                    self?.promoteExistingImage(id: matched.id)
                 }
+                return
+            }
+
+            let entryID = UUID()
+            let fileName = "\(entryID.uuidString).png"
+            let targetFile = targetImagesDir.appendingPathComponent(fileName)
+            do {
+                try SecureFileWriter.writeAtomically(data, to: targetFile, permissions: 0o600)
+            } catch {
+                return
+            }
+
+            let preview = "图片 (\(resolved.width) × \(resolved.height))"
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.insertEntry(ClipboardEntry(
+                    id: entryID,
+                    kind: .image,
+                    preview: preview,
+                    fullText: nil,
+                    fileURLs: nil,
+                    imageFileName: fileName,
+                    imageByteCount: data.count,
+                    timestamp: Date(),
+                    isPinned: false
+                ))
             }
         }
     }
@@ -567,6 +663,39 @@ final class ClipboardMonitor: ObservableObject {
                     fileName = migratedName
                     byteCount = imgData.count
                     migratedAny = true
+                }
+            }
+
+            // Migrate previously misclassified WeChat/QQ/app-cache image file URLs into proper `.image` entries
+            if raw.kind == .file,
+               let paths = raw.filePaths,
+               paths.count == 1,
+               let singlePath = paths.first {
+                let singleURL = URL(fileURLWithPath: singlePath)
+                if Self.isImageFileURL(singleURL),
+                   Self.isAppCacheOrTempPath(singleURL),
+                   FileManager.default.fileExists(atPath: singlePath),
+                   let fileData = try? Data(contentsOf: singleURL),
+                   fileData.count <= 20 * 1024 * 1024,
+                   let converted = Self.encodeImageToPNG(fileData),
+                   converted.pngData.count <= 20 * 1024 * 1024 {
+                    let migratedName = "\(raw.id.uuidString).png"
+                    let targetFile = imagesDir.appendingPathComponent(migratedName)
+                    if (try? SecureFileWriter.writeAtomically(converted.pngData, to: targetFile, permissions: 0o600)) != nil {
+                        loaded.append(ClipboardEntry(
+                            id: raw.id,
+                            kind: .image,
+                            preview: "图片 (\(converted.width) × \(converted.height))",
+                            fullText: nil,
+                            fileURLs: nil,
+                            imageFileName: migratedName,
+                            imageByteCount: converted.pngData.count,
+                            timestamp: raw.timestamp,
+                            isPinned: raw.isPinned
+                        ))
+                        migratedAny = true
+                        continue
+                    }
                 }
             }
 

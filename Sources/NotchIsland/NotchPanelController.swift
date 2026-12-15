@@ -1197,6 +1197,13 @@ final class NotchPanelController: NSObject {
         }
 
         let screenFrame = state.geometry.screenFrame
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screenFrame.maxY
+        let targetCGRect = CGRect(
+            x: screenFrame.minX,
+            y: primaryHeight - screenFrame.maxY,
+            width: screenFrame.width,
+            height: screenFrame.height
+        )
         guard let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             cachedFullscreenResult = (false, now)
             return false
@@ -1207,11 +1214,20 @@ final class NotchPanelController: NSObject {
                   let ownerPID = info[kCGWindowOwnerPID as String] as? Int32, ownerPID != myPID,
                   let ownerName = info[kCGWindowOwnerName as String] as? String,
                   ownerName != "Finder" && ownerName != "Dock" && ownerName != "Window Server",
+                  let ownerApp = NSRunningApplication(processIdentifier: ownerPID),
+                  ownerApp.activationPolicy == .regular,
+                  !ownerApp.isHidden,
                   let boundsDict = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = boundsDict["X"], let y = boundsDict["Y"],
                   let w = boundsDict["Width"], let h = boundsDict["Height"] else {
                 continue
             }
-            if w >= screenFrame.width - 2 && h >= screenFrame.height - 2 {
+            if let alpha = info[kCGWindowAlpha as String] as? CGFloat, alpha < 0.05 {
+                continue
+            }
+            let winRect = CGRect(x: x, y: y, width: w, height: h)
+            let overlap = winRect.intersection(targetCGRect)
+            if !overlap.isNull && overlap.width >= targetCGRect.width - 2 && overlap.height >= targetCGRect.height - 2 {
                 cachedFullscreenResult = (true, now)
                 return true
             }

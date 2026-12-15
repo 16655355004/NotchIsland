@@ -325,8 +325,9 @@ struct ClipboardTabView: View {
 
                     // RIGHT COLUMN: Full scrollable content preview + contextual actions (async off-main image decode)
                     if let item = currentPreview {
+                        let hasImagePreview = item.kind == .image || clipboard.previewableImageURL(for: item) != nil
                         let resolvedImage: NSImage? = {
-                            if item.kind != .image { return nil }
+                            guard hasImagePreview else { return nil }
                             if let mem = clipboard.cachedImageInMemory(for: item) {
                                 return mem
                             }
@@ -335,6 +336,7 @@ struct ClipboardTabView: View {
 
                         ClipboardPreviewPane(
                             entry: item,
+                            hasImagePreview: hasImagePreview,
                             cachedImage: resolvedImage,
                             isCopied: clipboard.copiedItemID == item.id,
                             onCopy: { clipboard.copyToPasteboard(item) },
@@ -362,7 +364,7 @@ struct ClipboardTabView: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .task(id: item.id) {
-                            guard item.kind == .image else {
+                            guard hasImagePreview else {
                                 loadedPreviewImage = nil
                                 loadedPreviewImageEntryID = nil
                                 return
@@ -479,6 +481,7 @@ private struct ClipboardManagerRow: View {
 
 private struct ClipboardPreviewPane: View {
     let entry: ClipboardEntry
+    let hasImagePreview: Bool
     let cachedImage: NSImage?
     let isCopied: Bool
     let onCopy: () -> Void
@@ -563,13 +566,22 @@ private struct ClipboardPreviewPane: View {
 
             // Inner scrollable full preview
             ScrollView(.vertical, showsIndicators: true) {
-                if entry.kind == .image, let nsImage = cachedImage {
+                if hasImagePreview, let nsImage = cachedImage {
                     VStack(alignment: .leading, spacing: 7) {
                         Image(nsImage: nsImage)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: .infinity, maxHeight: activeOCRText == nil ? 162 : 102)
+                            .frame(maxWidth: .infinity, maxHeight: activeOCRText == nil ? (entry.kind == .file ? 136 : 162) : 102)
                             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        if entry.kind == .file, let path = entry.fullText {
+                            Text(path)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.48))
+                                .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
 
                         if let err = activeOCRError {
                             Text(err)
@@ -620,7 +632,7 @@ private struct ClipboardPreviewPane: View {
                             )
                         }
                     }
-                } else if entry.kind == .image {
+                } else if hasImagePreview {
                     VStack(spacing: 6) {
                         ProgressView()
                             .scaleEffect(0.6)
@@ -681,7 +693,7 @@ private struct ClipboardPreviewPane: View {
                 }
                 .buttonStyle(.plain)
 
-                if entry.kind == .image, let nsImage = cachedImage {
+                if hasImagePreview, let nsImage = cachedImage {
                     Button(action: { runOCR(on: nsImage) }) {
                         HStack(spacing: 4) {
                             if isRunningOCR && ocrEntryID == entry.id {
