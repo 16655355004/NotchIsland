@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Centralized visual design system for NotchIsland:
@@ -75,10 +76,31 @@ enum IslandTheme {
 }
 
 enum IslandMotion {
-    static let tabSwitch: Animation = .spring(response: 0.28, dampingFraction: 0.82)
-    static let expandSpring: Animation = .spring(response: 0.34, dampingFraction: 0.79)
-    static let collapseSpring: Animation = .spring(response: 0.28, dampingFraction: 0.88)
+    static let tabSwitch: Animation = .spring(response: 0.25, dampingFraction: 0.88)
+    static let expandSpring: Animation = .spring(response: 0.36, dampingFraction: 0.86)
+    static let collapseSpring: Animation = .spring(response: 0.26, dampingFraction: 0.90)
+    static let reducedMotionFade: Animation = .easeOut(duration: 0.14)
     static let microFade: Animation = .easeOut(duration: 0.18)
+
+    @MainActor
+    static var prefersReducedMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    @MainActor
+    static var resolvedExpand: Animation {
+        prefersReducedMotion ? reducedMotionFade : expandSpring
+    }
+
+    @MainActor
+    static var resolvedCollapse: Animation {
+        prefersReducedMotion ? reducedMotionFade : collapseSpring
+    }
+
+    @MainActor
+    static var resolvedTabSwitch: Animation {
+        prefersReducedMotion ? reducedMotionFade : tabSwitch
+    }
 }
 
 struct IslandGlassCardModifier: ViewModifier {

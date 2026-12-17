@@ -30,8 +30,8 @@ struct NotchGeometry: Equatable {
     let notchHeight: CGFloat
     let hasPhysicalNotch: Bool
 
-    // Full expanded Dynamic Island card dimensions (sleek ~1.5:1 widescreen ratio)
-    let expandedWidth: CGFloat = 588
+    // Full expanded Dynamic Island card dimensions (balanced widescreen with roomy left/right top ears)
+    let expandedWidth: CGFloat = 628
     let expandedHeight: CGFloat = 392
 
     // Floating Mini Task Dock dimensions (sits directly beneath the physical notch without expanding the island)

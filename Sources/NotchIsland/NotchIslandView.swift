@@ -90,6 +90,7 @@ struct DynamicNotchBorderShape: Shape {
 struct NotchIslandView: View {
     @ObservedObject var state: IslandState
     let services: IslandServices
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let onSelectTab: (IslandTab) -> Void
     let onTogglePin: () -> Void
@@ -282,8 +283,7 @@ struct NotchIslandView: View {
                             )
                             .frame(width: geo.systemHUDWidth, height: geo.systemHUDHeight, alignment: .top)
                             .scaleEffect(
-                                x: state.mode == .systemHUD ? 1.0 : max(geo.notchWidth / geo.systemHUDWidth, 0.48),
-                                y: state.mode == .systemHUD ? 1.0 : max(geo.notchHeight / geo.systemHUDHeight, 0.36),
+                                state.mode == .systemHUD ? 1.0 : (reduceMotion ? 1.0 : 0.93),
                                 anchor: .top
                             )
                             .opacity(state.mode == .systemHUD ? 1.0 : 0.0)
@@ -301,8 +301,7 @@ struct NotchIslandView: View {
                             )
                             .frame(width: geo.toastWidth, height: geo.toastHeight, alignment: .top)
                             .scaleEffect(
-                                x: state.mode == .toast ? 1.0 : max(geo.notchWidth / geo.toastWidth, 0.48),
-                                y: state.mode == .toast ? 1.0 : max(geo.notchHeight / geo.toastHeight, 0.34),
+                                state.mode == .toast ? 1.0 : (reduceMotion ? 1.0 : 0.93),
                                 anchor: .top
                             )
                             .opacity(state.mode == .toast ? 1.0 : 0.0)
@@ -316,8 +315,7 @@ struct NotchIslandView: View {
                             )
                             .frame(width: geo.toastWidth, height: geo.toastHeight, alignment: .top)
                             .scaleEffect(
-                                x: state.mode == .toast ? 1.0 : max(geo.notchWidth / geo.toastWidth, 0.48),
-                                y: state.mode == .toast ? 1.0 : max(geo.notchHeight / geo.toastHeight, 0.34),
+                                state.mode == .toast ? 1.0 : (reduceMotion ? 1.0 : 0.93),
                                 anchor: .top
                             )
                             .opacity(state.mode == .toast ? 1.0 : 0.0)
@@ -325,10 +323,10 @@ struct NotchIslandView: View {
                             expandedContent
                                 .frame(width: geo.expandedWidth, height: geo.expandedHeight, alignment: .top)
                                 .scaleEffect(
-                                    x: state.mode == .expanded ? 1.0 : max(geo.notchWidth / geo.expandedWidth, 0.42),
-                                    y: state.mode == .expanded ? 1.0 : max(geo.notchHeight / geo.expandedHeight, 0.10),
+                                    state.mode == .expanded ? 1.0 : (reduceMotion ? 1.0 : 0.94),
                                     anchor: .top
                                 )
+                                .offset(y: state.mode == .expanded ? 0 : (reduceMotion ? 0 : -10))
                                 .opacity(state.mode == .expanded ? 1.0 : 0.0)
                         }
                     }
@@ -385,29 +383,27 @@ struct NotchIslandView: View {
     private var expandedContent: some View {
         VStack(spacing: 0) {
             TopEarHeaderView(
+                activeTab: state.activeTab,
+                fileShelf: services.fileShelf,
                 agyMonitor: services.agyMonitor,
-                agyQuota: services.agyQuota,
                 focusTimer: services.focusTimer,
                 updater: services.updater,
                 selectionMonitor: services.selectionMonitor,
                 notchWidth: geo.notchWidth,
                 notchHeight: geo.notchHeight,
                 isPinned: state.isPinned,
-                onSelectQuota: {
-                    services.agyQuota.pendingOpenQuotaTab = true
-                    onSelectTab(.agy)
-                },
+                onSelectTab: onSelectTab,
                 onSelectTimer: { onSelectTab(.overview) },
                 onTogglePin: onTogglePin
             )
-
-            TabSwitcherBar(
-                activeTab: state.activeTab,
-                fileShelf: services.fileShelf,
-                agyMonitor: services.agyMonitor,
-                onSelect: onSelectTab
+            .opacity(state.mode == .expanded ? 1.0 : 0.0)
+            .blur(radius: (state.mode == .expanded || reduceMotion) ? 0 : 4)
+            .animation(
+                reduceMotion
+                    ? IslandMotion.reducedMotionFade
+                    : .easeOut(duration: 0.20).delay(state.mode == .expanded ? 0.06 : 0),
+                value: state.mode
             )
-            .padding(.top, 5)
             .padding(.bottom, 8)
 
             // Inline self-update progress / error bar
@@ -442,58 +438,85 @@ struct NotchIslandView: View {
                 )
             }
 
-            // Main tab viewport
-            Group {
-                switch state.activeTab {
-                case .shortcuts:
-                    QuickAppsView(
-                        store: services.quickApps,
-                        onAppLaunched: onQuickAppLaunched,
-                        onBeforeModal: onBeforeQuickAppPicker,
-                        onAfterModal: onAfterQuickAppPicker
-                    )
-                case .overview:
-                    SystemOverviewTabView(
-                        metrics: services.metrics,
-                        portMonitor: services.portMonitor,
-                        focusTimer: services.focusTimer
-                    )
-                case .agy:
-                    AntigravityHubView(
-                        monitor: services.agyMonitor,
-                        chat: services.agyChat,
-                        quota: services.agyQuota,
-                        env: services.agyEnv,
-                        onEditingActivated: onTextEditingActivated,
-                        onEditingEnded: onTextEditingEnded
-                    )
-                case .clipboard:
-                    ClipboardTabView(
-                        clipboard: services.clipboard,
-                        onEditingActivated: onTextEditingActivated,
-                        onEditingEnded: onTextEditingEnded,
-                        onSendToShelf: onSendToShelf,
-                        onAskAgy: onAskAgyFromClipboard
-                    )
-                case .shelf:
-                    FileShelfView(
-                        store: services.fileShelf,
-                        downloadsMonitor: services.downloadsMonitor,
-                        isExternalDragTargeted: state.isExternalFileDragTargeted,
-                        onDragOutStateChanged: onShelfDragOutStateChanged
-                    )
-                case .notes:
-                    QuickNotesView(
-                        store: services.notes,
-                        onEditingActivated: onTextEditingActivated,
-                        onEditingEnded: onTextEditingEnded
-                    )
-                }
+            // Main tab viewport with direction-aware subtle glide + crossfade
+            ZStack {
+                tabViewportContent
+                    .id(state.activeTab)
+                    .transition(tabContentTransition)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+            .animation(reduceMotion ? IslandMotion.reducedMotionFade : IslandMotion.tabSwitch, value: state.activeTab)
         }
-        .padding(.horizontal, 22)
+        .padding(.horizontal, 20)
         .padding(.bottom, 14)
+    }
+
+    private var tabContentTransition: AnyTransition {
+        if reduceMotion {
+            return .opacity
+        }
+        let travel: CGFloat = 22
+        if state.tabSwitchForward {
+            return .asymmetric(
+                insertion: .subtleGlide(offsetX: travel),
+                removal: .subtleGlide(offsetX: -travel)
+            )
+        } else {
+            return .asymmetric(
+                insertion: .subtleGlide(offsetX: -travel),
+                removal: .subtleGlide(offsetX: travel)
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var tabViewportContent: some View {
+        switch state.activeTab {
+        case .shortcuts:
+            QuickAppsView(
+                store: services.quickApps,
+                onAppLaunched: onQuickAppLaunched,
+                onBeforeModal: onBeforeQuickAppPicker,
+                onAfterModal: onAfterQuickAppPicker
+            )
+        case .overview:
+            SystemOverviewTabView(
+                metrics: services.metrics,
+                portMonitor: services.portMonitor,
+                focusTimer: services.focusTimer
+            )
+        case .agy:
+            AntigravityHubView(
+                monitor: services.agyMonitor,
+                chat: services.agyChat,
+                quota: services.agyQuota,
+                env: services.agyEnv,
+                onEditingActivated: onTextEditingActivated,
+                onEditingEnded: onTextEditingEnded
+            )
+        case .clipboard:
+            ClipboardTabView(
+                clipboard: services.clipboard,
+                onEditingActivated: onTextEditingActivated,
+                onEditingEnded: onTextEditingEnded,
+                onSendToShelf: onSendToShelf,
+                onAskAgy: onAskAgyFromClipboard
+            )
+        case .shelf:
+            FileShelfView(
+                store: services.fileShelf,
+                downloadsMonitor: services.downloadsMonitor,
+                isExternalDragTargeted: state.isExternalFileDragTargeted,
+                onDragOutStateChanged: onShelfDragOutStateChanged
+            )
+        case .notes:
+            QuickNotesView(
+                store: services.notes,
+                onEditingActivated: onTextEditingActivated,
+                onEditingEnded: onTextEditingEnded
+            )
+        }
     }
 
     private func systemHUDAccentColor(_ kind: SystemHUDKind) -> Color {
@@ -507,14 +530,23 @@ struct NotchIslandView: View {
     }
 }
 
-// MARK: - 6-Tab Segmented Switcher with Fluid matchedGeometryEffect Highlight
-private struct TabSwitcherBar: View {
+// MARK: - Top Ear Header (Left: Minimal Icon Tab Bar · Center: Physical Notch · Right: Unified Icon Controls)
+private struct TopEarHeaderView: View {
     let activeTab: IslandTab
     @ObservedObject var fileShelf: FileShelfStore
     @ObservedObject var agyMonitor: AntigravityMonitor
-    let onSelect: (IslandTab) -> Void
+    @ObservedObject var focusTimer: FocusTimerManager
+    @ObservedObject var updater: AppUpdaterService
+    @ObservedObject var selectionMonitor: TextSelectionMonitor
+    let notchWidth: CGFloat
+    let notchHeight: CGFloat
+    let isPinned: Bool
+    let onSelectTab: (IslandTab) -> Void
+    let onSelectTimer: () -> Void
+    let onTogglePin: () -> Void
 
-    @Namespace private var tabNamespace
+    @Namespace private var earTabNamespace
+    @State private var hoveredTab: IslandTab? = nil
 
     private var agyDotColor: Color? {
         switch agyMonitor.overallState {
@@ -526,211 +558,76 @@ private struct TabSwitcherBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 3) {
-            ForEach(Array(IslandTab.allCases.enumerated()), id: \.element.id) { index, tab in
-                let isSelected = tab == activeTab
-                Button(action: {
-                    withAnimation(IslandMotion.tabSwitch) {
-                        onSelect(tab)
-                    }
-                }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(tab.rawValue)
-                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
-
-                        if tab == .shelf && !fileShelf.items.isEmpty {
-                            Text("\(fileShelf.items.count)")
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.88))
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 0.5)
-                                .background(
-                                    Capsule()
-                                        .fill(isSelected ? IslandTheme.blue : Color.white.opacity(0.18))
-                                )
-                        } else if tab == .agy, let dot = agyDotColor {
-                            Circle()
-                                .fill(dot)
-                                .frame(width: 5.5, height: 5.5)
-                                .shadow(color: dot.opacity(0.9), radius: 2.5)
-                        }
-                    }
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.62))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5.5)
-                    .background {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.19), Color.white.opacity(0.10)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .stroke(IslandTheme.specularStroke(topOpacity: 0.18, bottomOpacity: 0.04), lineWidth: 0.6)
-                                )
-                                .matchedGeometryEffect(id: "activeIslandTab", in: tabNamespace)
-                        }
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("\(tab.rawValue)（⌘\(index + 1)）")
-            }
-        }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.055))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.white.opacity(0.07), lineWidth: 0.5)
-                )
-        )
-    }
-}
-
-// MARK: - Top Ear Header
-private struct TopEarHeaderView: View {
-    @ObservedObject var agyMonitor: AntigravityMonitor
-    @ObservedObject var agyQuota: AntigravityQuotaService
-    @ObservedObject var focusTimer: FocusTimerManager
-    @ObservedObject var updater: AppUpdaterService
-    @ObservedObject var selectionMonitor: TextSelectionMonitor
-    let notchWidth: CGFloat
-    let notchHeight: CGFloat
-    let isPinned: Bool
-    let onSelectQuota: () -> Void
-    let onSelectTimer: () -> Void
-    let onTogglePin: () -> Void
-
-    private var primaryFiveHourBucket: AgyQuotaBucket? {
-        if let gemini = agyQuota.groups.first(where: { $0.isGeminiGroup }),
-           let fh = gemini.fiveHourBucket {
-            return fh
-        }
-        return agyQuota.groups.compactMap(\.fiveHourBucket).first
-    }
-
-    private var primaryWeeklyBucket: AgyQuotaBucket? {
-        if let gemini = agyQuota.groups.first(where: { $0.isGeminiGroup }),
-           let wk = gemini.weeklyBucket {
-            return wk
-        }
-        return agyQuota.groups.compactMap(\.weeklyBucket).first
-    }
-
-    private func formatFiveHourReset(_ bucket: AgyQuotaBucket?, now: Date) -> String {
-        guard let bucket else { return "--" }
-        guard let reset = bucket.resetDate, bucket.hasValidResetDate else {
-            return bucket.remainingPercent >= 100 ? "满额" : "--"
-        }
-        let delta = Int(reset.timeIntervalSince(now))
-        if delta <= 0 { return "即将刷新" }
-        let hours = delta / 3_600
-        let mins = (delta % 3_600) / 60
-        if hours > 0 {
-            return mins > 0 ? "\(hours)h\(mins)m" : "\(hours)h"
-        }
-        return "\(max(1, mins))m"
-    }
-
-    private func formatWeeklyReset(_ bucket: AgyQuotaBucket?, now: Date) -> String {
-        guard let bucket else { return "--" }
-        guard let reset = bucket.resetDate, bucket.hasValidResetDate else {
-            return bucket.remainingPercent >= 100 ? "满额" : "--"
-        }
-        let delta = Int(reset.timeIntervalSince(now))
-        if delta <= 0 { return "即将刷新" }
-        let days = delta / 86_400
-        let hours = (delta % 86_400) / 3_600
-        let mins = (delta % 3_600) / 60
-        if days > 0 {
-            return hours > 0 ? "\(days)天\(hours)h" : "\(days)天"
-        }
-        if hours > 0 {
-            return mins > 0 ? "\(hours)h\(mins)m" : "\(hours)h"
-        }
-        return "\(max(1, mins))m"
-    }
-
-    private func bucketColor(_ bucket: AgyQuotaBucket?) -> Color {
-        guard let bucket else { return .white.opacity(0.45) }
-        if bucket.remainingPercent <= 15 { return IslandTheme.red }
-        if bucket.remainingPercent <= 35 { return IslandTheme.amber }
-        return IslandTheme.blue
-    }
-
-    var body: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 5) {
-                TimelineView(.periodic(from: .now, by: 60)) { context in
-                    let now = context.date
-                    let fh = primaryFiveHourBucket
-                    let wk = primaryWeeklyBucket
-                    let fhText = formatFiveHourReset(fh, now: now)
-                    let wkText = formatWeeklyReset(wk, now: now)
-                    let tooltip = [
-                        agyQuota.accountEmail.map { "当前 CLI 账号：\($0)" },
-                        fh.map { bucket in
-                            let exact = bucket.exactResetClockText(relativeTo: now).map { "刷新于 \($0)" } ?? bucket.resetCountdownText(relativeTo: now)
-                            return "5h 额度剩余 \(bucket.remainingPercent)% · \(exact)"
-                        },
-                        wk.map { bucket in
-                            let exact = bucket.exactResetClockText(relativeTo: now).map { "刷新于 \($0)" } ?? bucket.resetCountdownText(relativeTo: now)
-                            return "周额度剩余 \(bucket.remainingPercent)% · \(exact)"
+            // Left ear: 6 crisp icon-only navigation tabs
+            HStack(spacing: 3.5) {
+                ForEach(Array(IslandTab.allCases.enumerated()), id: \.element.id) { index, tab in
+                    let isSelected = tab == activeTab
+                    let isHovered = hoveredTab == tab
+                    Button(action: {
+                        withAnimation(IslandMotion.tabSwitch) {
+                            onSelectTab(tab)
                         }
-                    ].compactMap { $0 }.joined(separator: "\n")
-
-                    Button(action: onSelectQuota) {
-                        HStack(spacing: 5) {
-                            HStack(spacing: 3) {
-                                Circle()
-                                    .fill(bucketColor(fh))
-                                    .frame(width: 4.5, height: 4.5)
-                                Text("5h")
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.62))
-                                Text(fhText)
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.90))
-                                    .lineLimit(1)
+                    }) {
+                        ZStack {
+                            if isSelected {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.white.opacity(0.13))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+                                    )
+                                    .matchedGeometryEffect(id: "activeTopEarTab", in: earTabNamespace)
+                            } else if isHovered {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.white.opacity(0.06))
                             }
 
-                            Rectangle()
-                                .fill(Color.white.opacity(0.14))
-                                .frame(width: 0.7, height: 10)
-
-                            HStack(spacing: 3) {
+                            Image(systemName: isSelected ? tab.activeIconName : tab.iconName)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(
+                                    isSelected
+                                        ? Color.white
+                                        : (isHovered ? Color.white.opacity(0.82) : Color.white.opacity(0.46))
+                                )
+                        }
+                        .frame(width: 27, height: 25)
+                        .overlay(alignment: .topTrailing) {
+                            if tab == .shelf && !fileShelf.items.isEmpty {
+                                Text("\(min(fileShelf.items.count, 99))")
+                                    .font(.system(size: 7.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(isSelected ? Color.black : Color.white)
+                                    .padding(.horizontal, 3.5)
+                                    .padding(.vertical, 0.5)
+                                    .background(
+                                        Capsule()
+                                            .fill(isSelected ? IslandTheme.blue : Color.white.opacity(0.28))
+                                    )
+                                    .offset(x: 3, y: -2)
+                            } else if tab == .agy, let dot = agyDotColor {
                                 Circle()
-                                    .fill(bucketColor(wk))
-                                    .frame(width: 4.5, height: 4.5)
-                                Text("周")
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(.white.opacity(0.62))
-                                Text(wkText)
-                                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.90))
-                                    .lineLimit(1)
+                                    .fill(dot)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .shadow(color: dot.opacity(0.9), radius: 2.5)
+                                    .offset(x: -1, y: 1.5)
                             }
                         }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            Capsule()
-                                .fill(Color.white.opacity(0.065))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.09), lineWidth: 0.5))
-                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help(tooltip.isEmpty ? "点击查看模型额度与刷新时间" : tooltip)
+                    .onHover { hovering in
+                        hoveredTab = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                    }
+                    .help("\(tab.rawValue)（⌘\(index + 1)）")
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
+            Spacer()
+                .frame(width: notchWidth)
+
+            // Right ear: dynamic status pills (timer / update) + unified icon controls
+            HStack(spacing: 5) {
                 if focusTimer.isActive {
                     Button(action: onSelectTimer) {
                         HStack(spacing: 3) {
@@ -743,19 +640,13 @@ private struct TopEarHeaderView: View {
                                 .contentTransition(.numericText())
                         }
                         .padding(.horizontal, 6.5)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(IslandTheme.blue.opacity(0.14)))
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(IslandTheme.blue.opacity(0.16)))
                     }
                     .buttonStyle(.plain)
                     .help("查看或控制专注倒计时")
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Spacer()
-                .frame(width: notchWidth)
-
-            HStack(spacing: 5) {
                 if let ready = updater.readyRelease {
                     Button(action: { updater.applyStagedUpdateAndRestart() }) {
                         HStack(spacing: 3) {
@@ -795,43 +686,43 @@ private struct TopEarHeaderView: View {
                     .help("发现新版本 v\(release.version)，点击下载准备更新（下载后手动点击重启）")
                 }
 
+                // Selection Assistant unified icon toggle
                 Button(action: { selectionMonitor.toggleWithPrivacyConsent() }) {
-                    let needsReauth = selectionMonitor.needsReauthorization && !selectionMonitor.isEnabled
-                    let dotColor: Color = selectionMonitor.isEnabled
-                        ? IslandTheme.blue
-                        : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.34))
-                    HStack(spacing: 3.5) {
+                    let isOn = selectionMonitor.isEnabled
+                    let needsReauth = selectionMonitor.needsReauthorization && !isOn
+                    ZStack {
                         Circle()
-                            .fill(dotColor)
-                            .frame(width: 5, height: 5)
-                            .shadow(color: (selectionMonitor.isEnabled || needsReauth) ? dotColor.opacity(0.85) : .clear, radius: 2.5)
-                        Text(needsReauth ? "划词!" : "划词")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(
-                                selectionMonitor.isEnabled
-                                    ? .white.opacity(0.94)
-                                    : (needsReauth ? IslandTheme.amber : .white.opacity(0.66))
-                            )
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule()
                             .fill(
-                                selectionMonitor.isEnabled
+                                isOn
                                     ? IslandTheme.blue.opacity(0.22)
-                                    : (needsReauth ? IslandTheme.amber.opacity(0.16) : Color.white.opacity(0.06))
+                                    : (needsReauth ? IslandTheme.amber.opacity(0.18) : Color.white.opacity(0.06))
                             )
                             .overlay(
-                                Capsule()
+                                Circle()
                                     .stroke(
-                                        selectionMonitor.isEnabled
+                                        isOn
                                             ? IslandTheme.blue.opacity(0.45)
                                             : (needsReauth ? IslandTheme.amber.opacity(0.45) : Color.clear),
                                         lineWidth: 0.6
                                     )
                             )
-                    )
+                        Image(systemName: "character.cursor.ibeam")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(
+                                isOn
+                                    ? IslandTheme.blue
+                                    : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.54))
+                            )
+                    }
+                    .frame(width: 25, height: 25)
+                    .overlay(alignment: .topTrailing) {
+                        if isOn || needsReauth {
+                            Circle()
+                                .fill(isOn ? IslandTheme.blue : IslandTheme.amber)
+                                .frame(width: 5, height: 5)
+                                .offset(x: 0.5, y: 0.5)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
                 .help(
@@ -844,9 +735,9 @@ private struct TopEarHeaderView: View {
 
                 Button(action: { agyMonitor.soundEnabled.toggle() }) {
                     Image(systemName: agyMonitor.soundEnabled ? "bell.fill" : "bell.slash")
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(agyMonitor.soundEnabled ? Color.white.opacity(0.80) : Color.white.opacity(0.42))
-                        .frame(width: 24, height: 24)
+                        .frame(width: 25, height: 25)
                         .background(Circle().fill(Color.white.opacity(0.06)))
                 }
                 .buttonStyle(.plain)
@@ -854,9 +745,9 @@ private struct TopEarHeaderView: View {
 
                 Button(action: onTogglePin) {
                     Image(systemName: isPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isPinned ? Color.white : Color.white.opacity(0.62))
-                        .frame(width: 24, height: 24)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isPinned ? Color.white : Color.white.opacity(0.58))
+                        .frame(width: 25, height: 25)
                         .background(
                             Circle()
                                 .fill(isPinned ? Color.white.opacity(0.20) : Color.white.opacity(0.06))
@@ -868,5 +759,25 @@ private struct TopEarHeaderView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .frame(height: max(notchHeight, 34))
+    }
+}
+
+private struct SubtleGlideModifier: ViewModifier {
+    let offsetX: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offsetX)
+            .opacity(opacity)
+    }
+}
+
+private extension AnyTransition {
+    static func subtleGlide(offsetX: CGFloat) -> AnyTransition {
+        .modifier(
+            active: SubtleGlideModifier(offsetX: offsetX, opacity: 0),
+            identity: SubtleGlideModifier(offsetX: 0, opacity: 1)
+        )
     }
 }

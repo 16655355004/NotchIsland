@@ -16,9 +16,20 @@ enum IslandTab: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: return "square.grid.2x2"
         case .agy: return "sparkles"
-        case .overview: return "memorychip"
+        case .overview: return "chart.xyaxis.line"
         case .clipboard: return "doc.on.clipboard"
         case .shelf: return "tray.and.arrow.down"
+        case .notes: return "note.text"
+        }
+    }
+
+    var activeIconName: String {
+        switch self {
+        case .shortcuts: return "square.grid.2x2.fill"
+        case .agy: return "sparkles"
+        case .overview: return "chart.xyaxis.line"
+        case .clipboard: return "doc.on.clipboard.fill"
+        case .shelf: return "tray.and.arrow.down.fill"
         case .notes: return "note.text"
         }
     }
@@ -38,7 +49,15 @@ final class IslandState: ObservableObject {
     @Published var mode: IslandMode = .collapsed
     @Published var isShellVisible: Bool = false
     @Published var isPinned: Bool = false
-    @Published var activeTab: IslandTab = .agy
+    @Published var activeTab: IslandTab = .agy {
+        willSet {
+            guard newValue != activeTab,
+                  let oldIdx = IslandTab.allCases.firstIndex(of: activeTab),
+                  let newIdx = IslandTab.allCases.firstIndex(of: newValue) else { return }
+            tabSwitchForward = newIdx >= oldIdx
+        }
+    }
+    private(set) var tabSwitchForward: Bool = true
     @Published var activeAlert: AgyAlertEvent?
     @Published var activeDownload: DownloadedFileEvent?
     @Published var activeSystemHUD: SystemHUDEvent?
@@ -369,7 +388,13 @@ final class NotchPanelController: NSObject {
         if displayPlacementMode == .followMouseScreen {
             repositionForCurrentScreen()
         }
-        state.activeTab = tab
+        if state.mode == .expanded {
+            withAnimation(IslandMotion.resolvedTabSwitch) {
+                state.activeTab = tab
+            }
+        } else {
+            state.activeTab = tab
+        }
         if pin {
             state.isPinned = true
         }
@@ -425,7 +450,13 @@ final class NotchPanelController: NSObject {
     }
 
     func selectTab(_ tab: IslandTab) {
-        state.activeTab = tab
+        if state.mode == .expanded {
+            withAnimation(IslandMotion.resolvedTabSwitch) {
+                state.activeTab = tab
+            }
+        } else {
+            state.activeTab = tab
+        }
         agyMonitor.setLiveTranscriptActive(state.mode == .expanded && tab == .agy)
         if state.mode == .expanded && tab == .agy {
             agyEnv.refreshStatus()
@@ -677,7 +708,7 @@ final class NotchPanelController: NSObject {
         // so background CoreAnimation / SwiftUI commits never freeze mid-collapse.
         syncInteractiveActivityAssertion(forceActive: true)
 
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+        withAnimation(IslandMotion.resolvedCollapse) {
             state.mode = .collapsed
         }
 
@@ -1549,7 +1580,7 @@ final class NotchPanelController: NSObject {
 
         transitionShell(
             to: .expanded,
-            animation: .spring(response: 0.34, dampingFraction: 0.78),
+            animation: IslandMotion.resolvedExpand,
             ignoresMouseEvents: false
         )
 
