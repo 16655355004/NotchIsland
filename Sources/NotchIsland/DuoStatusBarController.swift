@@ -372,6 +372,7 @@ final class DuoStatusBarController: NSObject, ObservableObject {
     @Published private(set) var systemIconsHidden: Bool = false
 
     private let enabledKey = "com.dwh.NotchIsland.duoStatusBarEnabled"
+    private let statusItemAutosaveName = "NotchIsland.DuoStatusRing"
     private let systemEvents: SystemEventsMonitor
     private var statusItem: NSStatusItem?
     private var appearanceObservation: NSKeyValueObservation?
@@ -458,10 +459,22 @@ final class DuoStatusBarController: NSObject, ObservableObject {
     }
 
     // MARK: - Status Item Lifecycle
+    private func ensureDefaultStatusItemPosition() {
+        let posKey = "NSStatusItem Preferred Position \(statusItemAutosaveName)"
+        if UserDefaults.standard.object(forKey: posKey) == nil {
+            // Smallest valid right-edge offset places a third-party NSStatusItem
+            // directly adjacent to the left of macOS Control Center.
+            UserDefaults.standard.set(1.0, forKey: posKey)
+        }
+    }
+
     private func syncStatusItemVisibility() {
         if isEnabled {
             if statusItem == nil {
+                ensureDefaultStatusItemPosition()
                 let item = NSStatusBar.system.statusItem(withLength: 28)
+                item.autosaveName = statusItemAutosaveName
+                item.isVisible = true
                 if let button = item.button {
                     button.target = self
                     button.action = #selector(handleStatusButtonClick(_:))

@@ -686,43 +686,19 @@ private struct TopEarHeaderView: View {
                     .help("发现新版本 v\(release.version)，点击下载准备更新（下载后手动点击重启）")
                 }
 
-                // Selection Assistant unified icon toggle
+                // Selection Assistant minimal text toggle ("划" — color changes on state, no circle/background)
                 Button(action: { selectionMonitor.toggleWithPrivacyConsent() }) {
                     let isOn = selectionMonitor.isEnabled
                     let needsReauth = selectionMonitor.needsReauthorization && !isOn
-                    ZStack {
-                        Circle()
-                            .fill(
-                                isOn
-                                    ? IslandTheme.blue.opacity(0.22)
-                                    : (needsReauth ? IslandTheme.amber.opacity(0.18) : Color.white.opacity(0.06))
-                            )
-                            .overlay(
-                                Circle()
-                                    .stroke(
-                                        isOn
-                                            ? IslandTheme.blue.opacity(0.45)
-                                            : (needsReauth ? IslandTheme.amber.opacity(0.45) : Color.clear),
-                                        lineWidth: 0.6
-                                    )
-                            )
-                        Image(systemName: "character.cursor.ibeam")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(
-                                isOn
-                                    ? IslandTheme.blue
-                                    : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.54))
-                            )
-                    }
-                    .frame(width: 25, height: 25)
-                    .overlay(alignment: .topTrailing) {
-                        if isOn || needsReauth {
-                            Circle()
-                                .fill(isOn ? IslandTheme.blue : IslandTheme.amber)
-                                .frame(width: 5, height: 5)
-                                .offset(x: 0.5, y: 0.5)
-                        }
-                    }
+                    Text("划")
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(
+                            isOn
+                                ? IslandTheme.blue
+                                : (needsReauth ? IslandTheme.amber : Color.white.opacity(0.46))
+                        )
+                        .frame(width: 24, height: 25)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(

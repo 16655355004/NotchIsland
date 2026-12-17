@@ -93,6 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = "NotchIsland.MainMenu"
+        item.isVisible = true
         if let button = item.button {
             if let rawLogo = BrandLogoLoader.appLogo() {
                 let targetSize = NSSize(width: 18, height: 18)
