@@ -376,11 +376,44 @@ final class DuoStatusBarController: NSObject, ObservableObject {
     private let systemEvents: SystemEventsMonitor
     private var statusItem: NSStatusItem?
     private var appearanceObservation: NSKeyValueObservation?
+    private var appearanceDebounceWorkItem: DispatchWorkItem?
+    private var lastRenderedKey: StatusIconRenderKey?
+    private var lastRenderedToolTip: String?
+    private var isDisplayOrSystemAsleep: Bool = false
     private var pathMonitor: NWPathMonitor?
     private let networkQueue = DispatchQueue(label: "com.dwh.NotchIsland.duoNetwork", qos: .utility)
     private var rssiTimer: Timer?
-    private var wakeObserver: NSObjectProtocol?
+    private var sleepWakeObservers: [NSObjectProtocol] = []
     private var cancellables = Set<AnyCancellable>()
+
+    /// Visual-only render key so noisy RSSI/txRate jitter or transient AppKit appearance KVO
+    /// during `NSStatusBarButtonCell.drawWithFrame` never triggers redundant NSImage redraw loops.
+    private struct StatusIconRenderKey: Equatable {
+        let batteryPercent: Int
+        let isCharging: Bool
+        let isOnAC: Bool
+        let hasBattery: Bool
+        let volumeBucket: Int
+        let isMuted: Bool
+        let networkIconBucket: Int
+        let isDarkMenuBar: Bool
+
+        init(snapshot: DuoStatusSnapshot, isDarkMenuBar: Bool) {
+            self.batteryPercent = snapshot.batteryPercent
+            self.isCharging = snapshot.isCharging
+            self.isOnAC = snapshot.isOnAC
+            self.hasBattery = snapshot.hasBattery
+            self.volumeBucket = snapshot.isMuted ? 0 : min(4, Int(ceil(snapshot.effectiveVolume * 4.0)))
+            self.isMuted = snapshot.isMuted
+            switch snapshot.network {
+            case .wifi(let bars, _, _): self.networkIconBucket = 10 + bars
+            case .ethernet: self.networkIconBucket = 2
+            case .other: self.networkIconBucket = 1
+            case .offline: self.networkIconBucket = 0
+            }
+            self.isDarkMenuBar = isDarkMenuBar
+        }
+    }
 
     // Floating dark-glass control popover
     private var panel: DuoPopoverPanel?
@@ -422,28 +455,66 @@ final class DuoStatusBarController: NSObject, ObservableObject {
         startNetworkMonitoring()
         syncStatusItemVisibility()
 
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.systemEvents.refreshLiveStatus()
-                self?.refreshWiFiSignalAsync()
-                self?.updateStatusButtonIcon()
+        let nc = NSWorkspace.shared.notificationCenter
+        let sleepNames: [NSNotification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification
+        ]
+        for name in sleepNames {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleSystemSleep()
+                }
             }
+            sleepWakeObservers.append(obs)
+        }
+
+        let wakeNames: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification
+        ]
+        for name in wakeNames {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleSystemWake()
+                }
+            }
+            sleepWakeObservers.append(obs)
         }
     }
 
     func stop() {
         closePopover()
         stopNetworkMonitoring()
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-            self.wakeObserver = nil
+        appearanceDebounceWorkItem?.cancel()
+        appearanceDebounceWorkItem = nil
+        let nc = NSWorkspace.shared.notificationCenter
+        for obs in sleepWakeObservers {
+            nc.removeObserver(obs)
         }
+        sleepWakeObservers.removeAll()
         removeStatusItem()
         cancellables.removeAll()
+    }
+
+    private func handleSystemSleep() {
+        guard !isDisplayOrSystemAsleep else { return }
+        isDisplayOrSystemAsleep = true
+        appearanceDebounceWorkItem?.cancel()
+        appearanceDebounceWorkItem = nil
+        closePopover()
+        rssiTimer?.invalidate()
+        rssiTimer = nil
+    }
+
+    private func handleSystemWake() {
+        isDisplayOrSystemAsleep = false
+        systemEvents.refreshLiveStatus()
+        if isEnabled {
+            startRSSITimerIfNeeded()
+            refreshWiFiSignalAsync()
+            updateStatusButtonIcon()
+        }
     }
 
     private func bindSystemEvents() {
@@ -480,43 +551,77 @@ final class DuoStatusBarController: NSObject, ObservableObject {
                     button.action = #selector(handleStatusButtonClick(_:))
                     button.sendAction(on: [.leftMouseUp, .rightMouseUp])
                     appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-                        Task { @MainActor in
-                            self?.updateStatusButtonIcon()
+                        // Debounce appearance checks until after the current AppKit draw pass finishes.
+                        // On macOS 26/27 Liquid Glass menu bars, `NSStatusBarButtonCell.drawWithFrame`
+                        // transiently mutates `effectiveAppearance` on every draw; updating `button.image`
+                        // unconditionally inside KVO creates an infinite 100% CPU redraw loop.
+                        Task { @MainActor [weak self] in
+                            self?.scheduleDebouncedAppearanceRefresh()
                         }
                     }
                 }
                 statusItem = item
             }
-            updateStatusButtonIcon()
+            updateStatusButtonIcon(force: true)
         } else {
             closePopover()
             removeStatusItem()
         }
     }
 
+    private func scheduleDebouncedAppearanceRefresh() {
+        guard !isDisplayOrSystemAsleep, let button = statusItem?.button else { return }
+        let currentIsDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if lastRenderedKey?.isDarkMenuBar == currentIsDark {
+            return
+        }
+        appearanceDebounceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.appearanceDebounceWorkItem = nil
+                self?.updateStatusButtonIcon()
+            }
+        }
+        appearanceDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
     private func removeStatusItem() {
+        appearanceDebounceWorkItem?.cancel()
+        appearanceDebounceWorkItem = nil
         appearanceObservation?.invalidate()
         appearanceObservation = nil
+        lastRenderedKey = nil
+        lastRenderedToolTip = nil
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
         }
     }
 
-    private func updateStatusButtonIcon() {
+    private func updateStatusButtonIcon(force: Bool = false) {
         guard let button = statusItem?.button else { return }
         let snap = snapshot
         let isDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let image = DuoStatusGlyphRenderer.makeMenuBarImage(snapshot: snap, isDarkMenuBar: isDark)
-        image.accessibilityDescription = "NotchIsland 三合一状态环"
-        button.image = image
+        let renderKey = StatusIconRenderKey(snapshot: snap, isDarkMenuBar: isDark)
 
         let battText = snap.hasBattery
             ? "电量 \(snap.batteryPercent)%\(snap.isCharging ? " (充电中)" : "")"
             : "电源已连接"
         let netText = snap.network.title
         let volText = snap.isMuted ? "静音" : "音量 \(snap.volumePercent)%"
-        button.toolTip = "\(battText) · \(netText) · \(volText)"
+        let tooltip = "\(battText) · \(netText) · \(volText)"
+        if lastRenderedToolTip != tooltip {
+            button.toolTip = tooltip
+            lastRenderedToolTip = tooltip
+        }
+
+        guard force || renderKey != lastRenderedKey else { return }
+        lastRenderedKey = renderKey
+
+        let image = DuoStatusGlyphRenderer.makeMenuBarImage(snapshot: snap, isDarkMenuBar: isDark)
+        image.accessibilityDescription = "NotchIsland 三合一状态环"
+        button.image = image
     }
 
     @objc private func handleStatusButtonClick(_ sender: Any?) {
@@ -556,15 +661,20 @@ final class DuoStatusBarController: NSObject, ObservableObject {
         pathMonitor = monitor
 
         refreshWiFiSignalAsync()
+        startRSSITimerIfNeeded()
+    }
 
-        let timer = Timer(timeInterval: 15.0, repeats: true) { [weak self] _ in
+    private func startRSSITimerIfNeeded() {
+        guard rssiTimer == nil, !isDisplayOrSystemAsleep else { return }
+        let timer = Timer(timeInterval: 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isEnabled else { return }
+                guard let self, self.isEnabled, !self.isDisplayOrSystemAsleep else { return }
                 if case .wifi = self.network {
                     self.refreshWiFiSignalAsync()
                 }
             }
         }
+        timer.tolerance = 8.0
         RunLoop.main.add(timer, forMode: .common)
         rssiTimer = timer
     }

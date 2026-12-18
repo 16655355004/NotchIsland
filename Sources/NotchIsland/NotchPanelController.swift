@@ -333,13 +333,19 @@ final class NotchPanelController: NSObject {
         agyQuota.startMonitoring()
         syncLiveActivityState()
 
+        startLiveActivityReconcileTimer()
+    }
+
+    private func startLiveActivityReconcileTimer() {
+        liveActivityReconcileTimer?.invalidate()
         // Safety net: periodically reconcile the live-activity notch with the real task state so a
         // transient HUD (volume / audio device / charging) can never leave it hidden or stuck.
-        let reconcileTimer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+        let reconcileTimer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.syncLiveActivityState()
             }
         }
+        reconcileTimer.tolerance = 1.2
         RunLoop.main.add(reconcileTimer, forMode: .common)
         liveActivityReconcileTimer = reconcileTimer
     }
@@ -1164,13 +1170,42 @@ final class NotchPanelController: NSObject {
             }
         }
 
-        let wakeObs = wsCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+        let sleepHandler: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.liveActivityReconcileTimer?.invalidate()
+                self.liveActivityReconcileTimer = nil
+                self.expandedPollTimer?.invalidate()
+                self.expandedPollTimer = nil
+                // Stop any active live-activity TimelineView & hide panel while display/lid is asleep
+                if self.state.mode != .collapsed {
+                    self.state.isPinned = false
+                    self.state.mode = .collapsed
+                }
+                self.state.isShellVisible = false
+                self.panel?.orderOut(nil)
+                self.endInteractiveActivityAssertion()
+            }
+        }
+        let sleepObs = wsCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main,
+            using: sleepHandler
+        )
+        let screenSleepObs = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main,
+            using: sleepHandler
+        )
+
+        let wakeHandler: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.liveActivityReconcileTimer == nil {
+                    self.startLiveActivityReconcileTimer()
+                }
                 self.repositionForCurrentScreen()
                 self.agyEnv.refreshStatus()
                 self.agyQuota.markStale()
@@ -1181,8 +1216,20 @@ final class NotchPanelController: NSObject {
                 self.syncLiveActivityState()
             }
         }
+        let wakeObs = wsCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main,
+            using: wakeHandler
+        )
+        let screenWakeObs = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main,
+            using: wakeHandler
+        )
 
-        workspaceObservers = [spaceObs, appObs, wakeObs]
+        workspaceObservers = [spaceObs, appObs, sleepObs, screenSleepObs, wakeObs, screenWakeObs]
     }
 
     /// Fluid keyboard UX while expanded: Esc collapses cleanly, Cmd+1...Cmd+6 switches tabs.

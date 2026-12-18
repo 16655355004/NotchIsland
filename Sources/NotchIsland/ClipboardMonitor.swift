@@ -81,6 +81,7 @@ final class ClipboardMonitor: ObservableObject {
     private var lastChangeCount: Int
     private var isInternallySuppressed = false
     private var timer: Timer?
+    private var sleepWakeObservers: [NSObjectProtocol] = []
     private var clearCopiedFeedbackTask: Task<Void, Never>?
     private let imageCache: NSCache<NSUUID, NSImage> = {
         let cache = NSCache<NSUUID, NSImage>()
@@ -118,19 +119,54 @@ final class ClipboardMonitor: ObservableObject {
     }
 
     func startMonitoring() {
-        timer?.invalidate()
-        let t = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.pollPasteboard()
-            }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        installSleepWakeObserversIfNeeded()
+        schedulePollTimer()
     }
 
     func stopMonitoring() {
         timer?.invalidate()
         timer = nil
+        let nc = NSWorkspace.shared.notificationCenter
+        for obs in sleepWakeObservers {
+            nc.removeObserver(obs)
+        }
+        sleepWakeObservers.removeAll()
+    }
+
+    private func schedulePollTimer() {
+        timer?.invalidate()
+        let t = Timer.scheduledTimer(withTimeInterval: 0.85, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.pollPasteboard()
+            }
+        }
+        t.tolerance = 0.35
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func installSleepWakeObserversIfNeeded() {
+        guard sleepWakeObservers.isEmpty else { return }
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.timer?.invalidate()
+                    self?.timer = nil
+                }
+            }
+            sleepWakeObservers.append(obs)
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.timer == nil else { return }
+                    self.pollPasteboard()
+                    self.schedulePollTimer()
+                }
+            }
+            sleepWakeObservers.append(obs)
+        }
     }
 
     nonisolated static let imageFileExtensions: Set<String> = [
