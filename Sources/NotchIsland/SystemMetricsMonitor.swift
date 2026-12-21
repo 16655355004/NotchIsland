@@ -258,14 +258,14 @@ final class SystemMetricsMonitor: ObservableObject {
         let appName = app.name
         let targetPids = app.trimmablePids
         let beforeAppBytes = app.bytes
-        let estimatedBytes = app.trimmableBytes
         let targetID = app.id
 
         showCleanFeedback("正在为 \(appName) 瘦身…")
 
         Task.detached(priority: .userInitiated) {
             let terminatedCount = Self.terminateHelperPIDsSafely(targetPids)
-            try? await Task.sleep(for: .milliseconds(1000))
+            // Wait ~1.8s so any host-side respawn settles before measuring real net drop
+            try? await Task.sleep(for: .milliseconds(1800))
             let totalMem = ProcessInfo.processInfo.physicalMemory
             let afterSnapshot = Self.readMemorySnapshot()
             let updatedApps = Self.scanGroupedAppMemory(totalPhysicalMemory: totalMem)
@@ -281,20 +281,33 @@ final class SystemMetricsMonitor: ObservableObject {
                     return
                 }
                 let afterAppBytes = updatedApps.first(where: { $0.id == targetID })?.bytes ?? beforeAppBytes
-                let actualDrop = beforeAppBytes > afterAppBytes ? (beforeAppBytes - afterAppBytes) : estimatedBytes
-                self.showCleanFeedback("已为 \(appName) 瘦身约 \(Self.formatBytes(actualDrop))（未掉线）")
+                let actualDrop: UInt64 = beforeAppBytes > afterAppBytes ? (beforeAppBytes - afterAppBytes) : 0
+                if actualDrop >= 24 * 1024 * 1024 {
+                    self.showCleanFeedback("已为 \(appName) 瘦身 \(Self.formatBytes(actualDrop))（未掉线）")
+                } else {
+                    self.showCleanFeedback("\(appName) 已自动拉起常驻渲染进程，建议关闭小程序或重启 \(appName)")
+                }
             }
         }
     }
 
     nonisolated private static func terminateHelperPIDsSafely(_ pids: [Int32]) -> Int {
-        var sent = 0
+        var sentPIDs: [Int32] = []
         for pid in pids where pid > 1 {
             if Darwin.kill(pid, SIGTERM) == 0 {
-                sent += 1
+                sentPIDs.append(pid)
             }
         }
-        return sent
+        guard !sentPIDs.isEmpty else { return 0 }
+
+        // Chromium/CEF renderer helpers often ignore SIGTERM; escalate only stubborn survivors after 300ms
+        usleep(300_000)
+        for pid in sentPIDs {
+            if Darwin.kill(pid, 0) == 0 {
+                _ = Darwin.kill(pid, SIGKILL)
+            }
+        }
+        return sentPIDs.count
     }
 
     /// Safe user-space macOS memory reclamation (no root/sudo required).
@@ -463,16 +476,18 @@ final class SystemMetricsMonitor: ObservableObject {
             let lowerExec = execName.lowercased()
 
             if lowerBundle == "wechat" || lowerBundle == "微信" {
-                if comm.contains("WeChatAppEx") || lowerExec == "weapp" {
-                    return "小程序与内置浏览器进程"
+                // Only trim Renderer helpers (not the WeChatAppEx host/GPU process),
+                // otherwise WeChat main process detects host exit and immediately respawns the entire pool.
+                if (comm.contains("WeChatAppEx") && comm.contains("(Renderer)")) || lowerExec == "weapp" {
+                    return "小程序与内置网页渲染进程"
                 }
             } else if lowerBundle == "qq" {
                 if comm.contains("QQEXDOC") {
                     return "腾讯文档常驻浏览器进程"
                 }
             } else if lowerBundle == "企业微信" || lowerBundle == "wecom" || lowerBundle == "wework" {
-                if comm.contains("WeWorkAppEx") || comm.contains("WeChatAppEx") {
-                    return "微文档与内置浏览器进程"
+                if (comm.contains("WeWorkAppEx") || comm.contains("WeChatAppEx")) && comm.contains("(Renderer)") {
+                    return "微文档与内置网页渲染进程"
                 }
             } else if lowerBundle == "dingtalk" || lowerBundle == "钉钉" {
                 if comm.contains("DingTalkMiniApp") || lowerExec.contains("miniapp") {

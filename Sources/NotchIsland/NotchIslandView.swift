@@ -386,6 +386,7 @@ struct NotchIslandView: View {
                 activeTab: state.activeTab,
                 fileShelf: services.fileShelf,
                 agyMonitor: services.agyMonitor,
+                resetRadar: services.resetRadar,
                 focusTimer: services.focusTimer,
                 updater: services.updater,
                 selectionMonitor: services.selectionMonitor,
@@ -495,6 +496,8 @@ struct NotchIslandView: View {
                 onEditingActivated: onTextEditingActivated,
                 onEditingEnded: onTextEditingEnded
             )
+        case .radar:
+            ResetRadarView(radar: services.resetRadar)
         case .clipboard:
             ClipboardTabView(
                 clipboard: services.clipboard,
@@ -535,6 +538,7 @@ private struct TopEarHeaderView: View {
     let activeTab: IslandTab
     @ObservedObject var fileShelf: FileShelfStore
     @ObservedObject var agyMonitor: AntigravityMonitor
+    @ObservedObject var resetRadar: ResetRadarService
     @ObservedObject var focusTimer: FocusTimerManager
     @ObservedObject var updater: AppUpdaterService
     @ObservedObject var selectionMonitor: TextSelectionMonitor
@@ -559,8 +563,8 @@ private struct TopEarHeaderView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // Left ear: 6 crisp icon-only navigation tabs
-            HStack(spacing: 3.5) {
+            // Left ear: 7 crisp icon-only navigation tabs
+            HStack(spacing: 2.5) {
                 ForEach(Array(IslandTab.allCases.enumerated()), id: \.element.id) { index, tab in
                     let isSelected = tab == activeTab
                     let isHovered = hoveredTab == tab
@@ -584,14 +588,14 @@ private struct TopEarHeaderView: View {
                             }
 
                             Image(systemName: isSelected ? tab.activeIconName : tab.iconName)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                                 .foregroundStyle(
                                     isSelected
                                         ? Color.white
                                         : (isHovered ? Color.white.opacity(0.82) : Color.white.opacity(0.46))
                                 )
                         }
-                        .frame(width: 27, height: 25)
+                        .frame(width: 24.5, height: 25)
                         .overlay(alignment: .topTrailing) {
                             if tab == .shelf && !fileShelf.items.isEmpty {
                                 Text("\(min(fileShelf.items.count, 99))")
@@ -609,6 +613,12 @@ private struct TopEarHeaderView: View {
                                     .fill(dot)
                                     .frame(width: 5.5, height: 5.5)
                                     .shadow(color: dot.opacity(0.9), radius: 2.5)
+                                    .offset(x: -1, y: 1.5)
+                            } else if tab == .radar && resetRadar.hasHotSignal {
+                                Circle()
+                                    .fill(IslandTheme.greenBright)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .shadow(color: IslandTheme.greenBright.opacity(0.9), radius: 2.5)
                                     .offset(x: -1, y: 1.5)
                             }
                         }

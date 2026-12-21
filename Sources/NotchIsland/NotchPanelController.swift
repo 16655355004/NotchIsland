@@ -5,6 +5,7 @@ import Combine
 enum IslandTab: String, CaseIterable, Identifiable {
     case shortcuts = "快捷"
     case agy = "AGY"
+    case radar = "雷达"
     case overview = "概览"
     case clipboard = "剪贴板"
     case shelf = "中转"
@@ -16,6 +17,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: return "square.grid.2x2"
         case .agy: return "sparkles"
+        case .radar: return "dot.radiowaves.left.and.right"
         case .overview: return "chart.xyaxis.line"
         case .clipboard: return "doc.on.clipboard"
         case .shelf: return "tray.and.arrow.down"
@@ -27,6 +29,7 @@ enum IslandTab: String, CaseIterable, Identifiable {
         switch self {
         case .shortcuts: return "square.grid.2x2.fill"
         case .agy: return "sparkles"
+        case .radar: return "dot.radiowaves.left.and.right"
         case .overview: return "chart.xyaxis.line"
         case .clipboard: return "doc.on.clipboard.fill"
         case .shelf: return "tray.and.arrow.down.fill"
@@ -469,6 +472,9 @@ final class NotchPanelController: NSObject {
             if agyEnv.isCliInstalled {
                 agyQuota.refreshIfStale()
             }
+        }
+        if state.mode == .expanded && tab == .radar {
+            services.resetRadar.refreshIfStale()
         }
         if tab != .notes && tab != .agy && tab != .clipboard {
             deactivateKeyboardFocus()
