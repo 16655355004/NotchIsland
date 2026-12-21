@@ -9,6 +9,8 @@ Contract compliance:
   ~/Library/Application Support/NotchIsland/agy_status.json
 """
 
+from __future__ import annotations
+
 import fcntl
 import json
 import os
