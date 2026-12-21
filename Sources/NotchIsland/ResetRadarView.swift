@@ -127,16 +127,6 @@ struct ResetRadarView: View {
             .buttonStyle(.plain)
             .disabled(radar.isLoading)
             .help("刷新重置雷达与 X 动态（上次同步 \(ResetRadarService.formatClock(radar.updatedAt))）")
-
-            Button(action: { NSWorkspace.shared.open(ResetRadarService.webPageURL) }) {
-                Image(systemName: "arrow.up.right.square")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.68))
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(Color.white.opacity(0.06)))
-            }
-            .buttonStyle(.plain)
-            .help("在浏览器中打开完整重置雷达页面")
         }
     }
 

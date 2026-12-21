@@ -209,13 +209,14 @@ struct ResetRadarTweet: Decodable, Identifiable, Equatable {
 @MainActor
 final class ResetRadarService: ObservableObject {
     static let endpointURL = URL(string: "https://www.aipromonow.com/api/reset-radar/reset-monitor")!
-    static let webPageURL = URL(string: "https://www.aipromonow.com/codex-reset")!
+
+    static let allowedProviderOrder: [String] = ["gemini", "codex", "claude"]
 
     @Published private(set) var providers: [ResetRadarProvider] = []
     @Published private(set) var updatedAt: Date?
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var errorMessage: String?
-    @Published var selectedProviderID: String = "codex"
+    @Published var selectedProviderID: String = "gemini"
 
     private var autoRefreshTimer: Timer?
     private var fetchTask: Task<Void, Never>?
@@ -303,11 +304,19 @@ final class ResetRadarService: ObservableObject {
                     throw URLError(.cannotDecodeContentData)
                 }
 
-                self.providers = payload.providers
+                let filteredProviders = payload.providers
+                    .filter { Self.allowedProviderOrder.contains($0.provider.lowercased()) }
+                    .sorted { lhs, rhs in
+                        let li = Self.allowedProviderOrder.firstIndex(of: lhs.provider.lowercased()) ?? Int.max
+                        let ri = Self.allowedProviderOrder.firstIndex(of: rhs.provider.lowercased()) ?? Int.max
+                        return li < ri
+                    }
+
+                self.providers = filteredProviders
                 self.updatedAt = Self.parseISO8601(payload.updatedAt) ?? Date()
                 self.errorMessage = nil
-                if !payload.providers.contains(where: { $0.id == self.selectedProviderID }),
-                   let first = payload.providers.first {
+                if !filteredProviders.contains(where: { $0.id == self.selectedProviderID }),
+                   let first = filteredProviders.first {
                     self.selectedProviderID = first.id
                 }
                 self.isLoading = false
