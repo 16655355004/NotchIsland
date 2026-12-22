@@ -116,7 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 fallback?.isTemplate = true
                 button.image = fallback
             }
-            button.toolTip = "NotchIsland 灵动岛 (⌃⌥Space)"
+            // Avoid macOS menu bar tooltip residue bug (toolTip can get stuck floating on screen)
+            button.toolTip = nil
             button.target = self
             button.action = #selector(toggleStatusMenu(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])

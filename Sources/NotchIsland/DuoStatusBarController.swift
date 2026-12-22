@@ -605,16 +605,11 @@ final class DuoStatusBarController: NSObject, ObservableObject {
         let isDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let renderKey = StatusIconRenderKey(snapshot: snap, isDarkMenuBar: isDark)
 
-        let battText = snap.hasBattery
-            ? "电量 \(snap.batteryPercent)%\(snap.isCharging ? " (充电中)" : "")"
-            : "电源已连接"
-        let netText = snap.network.title
-        let volText = snap.isMuted ? "静音" : "音量 \(snap.volumePercent)%"
-        let tooltip = "\(battText) · \(netText) · \(volText)"
-        if lastRenderedToolTip != tooltip {
-            button.toolTip = tooltip
-            lastRenderedToolTip = tooltip
+        // Avoid macOS menu bar tooltip residue bug (toolTip can get stuck floating on screen)
+        if button.toolTip != nil {
+            button.toolTip = nil
         }
+        lastRenderedToolTip = nil
 
         guard force || renderKey != lastRenderedKey else { return }
         lastRenderedKey = renderKey

@@ -1076,6 +1076,7 @@ final class NotchPanelController: NSObject {
         panel.isMovable = false
         panel.ignoresMouseEvents = true
         panel.acceptsMouseMovedEvents = true
+        panel.allowsToolTipsWhenApplicationIsInactive = false
         panel.animationBehavior = .none
 
         let rootView = NotchIslandView(
