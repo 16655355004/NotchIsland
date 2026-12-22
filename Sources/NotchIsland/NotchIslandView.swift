@@ -129,7 +129,10 @@ struct NotchIslandView: View {
         if isUsingHaloStyle {
             return geo.liveActivityHaloWidth
         }
-        return isAgyLiveActive ? geo.liveActivityWidth : geo.liveActivityTimerWidth
+        if isAgyLiveActive {
+            return geo.liveActivityWidth
+        }
+        return services.focusTimer.isActive ? geo.liveActivityTimerWidth : geo.liveActivityWidth
     }
 
     private var currentLiveActivityHeight: CGFloat {
@@ -268,6 +271,7 @@ struct NotchIslandView: View {
                                     agyMonitor: services.agyMonitor,
                                     agyChat: services.agyChat,
                                     focusTimer: services.focusTimer,
+                                    nowPlaying: services.nowPlaying,
                                     notchWidth: geo.notchWidth,
                                     notchHeight: geo.notchHeight,
                                     isPreviewing: state.isPreviewingAgyLive,
@@ -448,6 +452,9 @@ struct NotchIslandView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             .animation(reduceMotion ? IslandMotion.reducedMotionFade : IslandMotion.tabSwitch, value: state.activeTab)
+
+            // Compact Now Playing control strip docked at the bottom when 汽水音乐 is running
+            NowPlayingMiniBarView(nowPlaying: services.nowPlaying)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 14)
