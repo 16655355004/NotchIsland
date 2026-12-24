@@ -332,7 +332,6 @@ struct GoogleNotchLiveActivityView: View {
     @ObservedObject var agyMonitor: AntigravityMonitor
     @ObservedObject var agyChat: AntigravityChatService
     @ObservedObject var focusTimer: FocusTimerManager
-    @ObservedObject var nowPlaying: NowPlayingMonitor
     let notchWidth: CGFloat
     let notchHeight: CGFloat
     let isPreviewing: Bool
@@ -366,10 +365,7 @@ struct GoogleNotchLiveActivityView: View {
         let realTotal = steps.count
         let realInProgress = steps.contains(where: \.isInProgress)
 
-        let musicActive = !agyActive && !focusTimer.isActive && nowPlaying.isPlaying
-        let tickInterval: TimeInterval = agyActive ? (1.0 / 30.0) : (musicActive ? (1.0 / 20.0) : 0.5)
-
-        TimelineView(.animation(minimumInterval: tickInterval)) { context in
+        TimelineView(.animation(minimumInterval: agyActive ? (1.0 / 30.0) : 0.5)) { context in
             let phase = context.date.timeIntervalSinceReferenceDate
 
             // During manual preview, demonstrate both indeterminate comet progress circle (0-2.2s) and active step progress (1/4 -> 3/4)
@@ -416,27 +412,11 @@ struct GoogleNotchLiveActivityView: View {
                                     .offset(y: 1)
                             }
                         }
-                    } else if focusTimer.isActive {
+                    } else {
                         Image(systemName: focusTimer.isPaused ? "pause.circle.fill" : "timer")
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(focusTimer.isPaused ? Color(red: 1.0, green: 0.76, blue: 0.25) : Color(red: 0.34, green: 0.86, blue: 1.0))
                             .shadow(color: (focusTimer.isPaused ? Color(red: 1.0, green: 0.76, blue: 0.25) : Color(red: 0.34, green: 0.86, blue: 1.0)).opacity(0.6), radius: 3)
-                    } else if nowPlaying.isPlaying {
-                        if let art = nowPlaying.artworkImage {
-                            Image(nsImage: art)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: 17, height: 17)
-                                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                        .stroke(Color.white.opacity(0.18), lineWidth: 0.5)
-                                )
-                        } else {
-                            Image(systemName: "music.note")
-                                .font(.system(size: 12.5, weight: .bold))
-                                .foregroundStyle(Color(red: 0.24, green: 0.94, blue: 0.68))
-                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -460,8 +440,6 @@ struct GoogleNotchLiveActivityView: View {
                         Text(focusTimer.formattedRemaining)
                             .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(focusTimer.isPaused ? Color(red: 1.0, green: 0.78, blue: 0.32) : Color.white.opacity(0.92))
-                    } else if nowPlaying.isPlaying {
-                        NotchMusicEqualizerView(phase: phase, isPlaying: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .center)

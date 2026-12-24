@@ -310,13 +310,6 @@ final class NotchPanelController: NSObject {
             }
             .store(in: &cancellables)
 
-        services.nowPlaying.$isPlaying
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.syncLiveActivityState()
-            }
-            .store(in: &cancellables)
-
         services.windowTasks.$windows
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -329,7 +322,7 @@ final class NotchPanelController: NSObject {
     var shouldShowLiveActivity: Bool {
         if isPreviewingLiveActivity { return true }
         guard liveNotchAnimationEnabled else { return false }
-        return agyMonitor.isActivelyWorking || agyChat.isStreaming || focusTimer.isActive || services.nowPlaying.isPlaying
+        return agyMonitor.isActivelyWorking || agyChat.isStreaming || focusTimer.isActive
     }
 
     func start() {
@@ -341,7 +334,6 @@ final class NotchPanelController: NSObject {
         systemEventsMonitor.start()
         downloadsMonitor.start()
         agyQuota.startMonitoring()
-        services.nowPlaying.start()
         syncLiveActivityState()
 
         startLiveActivityReconcileTimer()
@@ -1192,7 +1184,6 @@ final class NotchPanelController: NSObject {
                 self.liveActivityReconcileTimer = nil
                 self.expandedPollTimer?.invalidate()
                 self.expandedPollTimer = nil
-                self.services.nowPlaying.stop()
                 // Stop any active live-activity TimelineView & hide panel while display/lid is asleep
                 if self.state.mode != .collapsed {
                     self.state.isPinned = false
@@ -1222,7 +1213,6 @@ final class NotchPanelController: NSObject {
                 if self.liveActivityReconcileTimer == nil {
                     self.startLiveActivityReconcileTimer()
                 }
-                self.services.nowPlaying.start()
                 self.repositionForCurrentScreen()
                 self.agyEnv.refreshStatus()
                 self.agyQuota.markStale()
