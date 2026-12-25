@@ -9,8 +9,8 @@
 *Zero Third-Party Dependencies · Pure Swift 6 + SwiftUI + AppKit · Silky 120Hz Interactions*
 
 <p>
-  <a href="https://github.com/16655355004/NotchIsland/actions/workflows/ci.yml">
-    <img src="https://github.com/16655355004/NotchIsland/actions/workflows/ci.yml/badge.svg" alt="Build & Safety Audit CI" />
+  <a href="https://github.com/devon-dwh/NotchIsland/actions/workflows/ci.yml">
+    <img src="https://github.com/devon-dwh/NotchIsland/actions/workflows/ci.yml/badge.svg" alt="Build & Safety Audit CI" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" />
@@ -21,8 +21,8 @@
   <a href="https://swift.org">
     <img src="https://img.shields.io/badge/swift-6.0-F05138.svg" alt="Swift 6.0" />
   </a>
-  <a href="https://github.com/16655355004/NotchIsland/releases/latest">
-    <img src="https://img.shields.io/github/v/release/16655355004/NotchIsland?color=22c55e&label=release" alt="Latest Release" />
+  <a href="https://github.com/devon-dwh/NotchIsland/releases/latest">
+    <img src="https://img.shields.io/github/v/release/devon-dwh/NotchIsland?color=22c55e&label=release" alt="Latest Release" />
   </a>
 </p>
 
@@ -47,14 +47,14 @@ NotchIsland blends seamlessly into the physical MacBook notch: **100% invisible 
 Paste into Terminal to automatically fetch the latest release, enforce **SHA-256 checksum** and **`codesign` verification**, install into `/Applications`, and launch immediately:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/16655355004/NotchIsland/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/devon-dwh/NotchIsland/main/install.sh | bash
 ```
 
 > Built-in **silent background auto-download + manual one-click restart** keeps NotchIsland up to date without ever interrupting your active workflow.
 
 ### Option 2: Download ZIP / DMG Manually
 
-Grab **`NotchIsland-x.x.x.zip`** (recommended) or `NotchIsland-x.x.x.dmg` from [GitHub Releases](https://github.com/16655355004/NotchIsland/releases/latest) and drag `NotchIsland.app` into `Applications`.
+Grab **`NotchIsland-x.x.x.zip`** (recommended) or `NotchIsland-x.x.x.dmg` from [GitHub Releases](https://github.com/devon-dwh/NotchIsland/releases/latest) and drag `NotchIsland.app` into `Applications`.
 
 <details>
 <summary>First-Launch Gatekeeper Guide (If Downloaded via Browser)</summary>
@@ -117,7 +117,7 @@ Because NotchIsland is free open-source software without a paid Apple notarizati
 Requires **macOS 14.0+** and **Xcode / Swift 6.0**:
 
 ```bash
-git clone https://github.com/16655355004/NotchIsland.git
+git clone https://github.com/devon-dwh/NotchIsland.git
 cd NotchIsland
 
 # 1. Build release bundle with stable code signing

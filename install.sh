@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # NotchIsland One-Line Installer / Updater (Zero Gatekeeper Quarantine)
-# Usage: curl -fsSL https://raw.githubusercontent.com/16655355004/NotchIsland/main/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/devon-dwh/NotchIsland/main/install.sh | bash
 
-REPO="16655355004/NotchIsland"
+REPO="devon-dwh/NotchIsland"
 APP_NAME="NotchIsland.app"
 API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 
@@ -41,7 +41,7 @@ fi
 
 validate_github_url() {
     local url="$1"
-    if [[ "${url}" == *".."* ]] || [[ ! "${url}" =~ ^https://(github\.com/16655355004/NotchIsland/releases/|objects\.githubusercontent\.com/|release-assets\.githubusercontent\.com/) ]]; then
+    if [[ "${url}" == *".."* ]] || [[ ! "${url}" =~ ^https://(github\.com/devon-dwh/NotchIsland/releases/|objects\.githubusercontent\.com/|release-assets\.githubusercontent\.com/) ]]; then
         echo "Error: 拒绝不受信的下载链接：${url}" >&2
         exit 1
     fi

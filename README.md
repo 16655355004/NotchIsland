@@ -9,8 +9,8 @@
 *零第三方依赖 · 纯原生 Swift 6 + SwiftUI + AppKit · 120Hz 丝滑交互*
 
 <p>
-  <a href="https://github.com/16655355004/NotchIsland/actions/workflows/ci.yml">
-    <img src="https://github.com/16655355004/NotchIsland/actions/workflows/ci.yml/badge.svg" alt="Build & Safety Audit CI" />
+  <a href="https://github.com/devon-dwh/NotchIsland/actions/workflows/ci.yml">
+    <img src="https://github.com/devon-dwh/NotchIsland/actions/workflows/ci.yml/badge.svg" alt="Build & Safety Audit CI" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT" />
@@ -21,8 +21,8 @@
   <a href="https://swift.org">
     <img src="https://img.shields.io/badge/swift-6.0-F05138.svg" alt="Swift 6.0" />
   </a>
-  <a href="https://github.com/16655355004/NotchIsland/releases/latest">
-    <img src="https://img.shields.io/github/v/release/16655355004/NotchIsland?color=22c55e&label=release" alt="Latest Release" />
+  <a href="https://github.com/devon-dwh/NotchIsland/releases/latest">
+    <img src="https://img.shields.io/github/v/release/devon-dwh/NotchIsland?color=22c55e&label=release" alt="Latest Release" />
   </a>
 </p>
 
@@ -47,14 +47,14 @@ NotchIsland 与 MacBook 物理刘海无缝融为一体：**平时 100% 隐藏零
 打开「终端」粘贴并回车，脚本将自动查询最新 Release、强制校验 **SHA-256 哈希**与 **`codesign` 代码签名**、安装至 `/Applications` 并直接启动：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/16655355004/NotchIsland/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/devon-dwh/NotchIsland/main/install.sh | bash
 ```
 
 > 安装完成后内置**后台自动下载更新 + 手动点击重启**功能，新版本将在后台完成下载与安全校验，点击「重启更新」即可零打断升级。
 
 ### 方式二：手动下载安装包（ZIP / DMG）
 
-前往 [GitHub Releases](https://github.com/16655355004/NotchIsland/releases/latest) 下载 **`NotchIsland-x.x.x.zip`**（推荐）或 `NotchIsland-x.x.x.dmg`，将 `NotchIsland.app` 拖入 `Applications` 即可。
+前往 [GitHub Releases](https://github.com/devon-dwh/NotchIsland/releases/latest) 下载 **`NotchIsland-x.x.x.zip`**（推荐）或 `NotchIsland-x.x.x.dmg`，将 `NotchIsland.app` 拖入 `Applications` 即可。
 
 <details>
 <summary>首次打开如遇 macOS 安全提示，点此展开 30 秒纯鼠标解决指南</summary>
@@ -117,7 +117,7 @@ curl -fsSL https://raw.githubusercontent.com/16655355004/NotchIsland/main/instal
 需要 **macOS 14.0+** 与 **Xcode / Swift 6.0** 工具链：
 
 ```bash
-git clone https://github.com/16655355004/NotchIsland.git
+git clone https://github.com/devon-dwh/NotchIsland.git
 cd NotchIsland
 
 # 1. 编译 Release 并生成带稳定签名的 NotchIsland.app

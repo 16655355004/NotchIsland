@@ -120,8 +120,10 @@ enum ShellSecurity {
 
         if host == "github.com" {
             let lowerPath = path.lowercased()
-            return lowerPath == "/16655355004/notchisland/releases"
-                || lowerPath.hasPrefix("/16655355004/notchisland/releases/")
+            let owner = AppUpdaterService.repoOwner.lowercased()
+            let repo = AppUpdaterService.repoName.lowercased()
+            return lowerPath == "/\(owner)/\(repo)/releases"
+                || lowerPath.hasPrefix("/\(owner)/\(repo)/releases/")
         }
 
         let exactAssetHosts: Set<String> = [

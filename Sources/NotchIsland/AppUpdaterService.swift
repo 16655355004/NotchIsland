@@ -39,7 +39,7 @@ private struct StagedUpdateInfo: Sendable {
 /// - Gracefully falls back to opening the Release page when running from a read-only DMG or debug binary.
 @MainActor
 final class AppUpdaterService: ObservableObject {
-    nonisolated static let repoOwner = "16655355004"
+    nonisolated static let repoOwner = "devon-dwh"
     nonisolated static let repoName = "NotchIsland"
     nonisolated static let latestReleaseAPI = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest")!
     nonisolated static let releasesPageURL = URL(string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
@@ -79,7 +79,7 @@ final class AppUpdaterService: ObservableObject {
     private var stagedUpdate: StagedUpdateInfo?
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.26"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.9.27"
     }
 
     var expectedBundleID: String {
